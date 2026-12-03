@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"ai-usage-tracker/internal/contract"
-	"github.com/lucaswilliameufrasio/sqlite-replication"
+	replication "github.com/lucaswilliameufrasio/sqlite-replication-go"
 )
 
 func TestReplicationRestoresATemporaryDatabase(t *testing.T) {

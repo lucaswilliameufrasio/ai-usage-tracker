@@ -194,7 +194,7 @@ func (s *Store) HasOrphanDevices() (bool, error) {
 }
 
 func (s *Store) ListDevicesFor(accountID string) ([]Device, error) {
-	rows, err := s.db.Query(`SELECT id, name, token_hash, created_at, revoked_at FROM devices WHERE account_id = ? ORDER BY created_at ASC, id ASC`, accountID)
+	rows, err := s.db.Query(`SELECT `+deviceColumns+` FROM devices WHERE account_id = ? ORDER BY created_at ASC, id ASC`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +211,7 @@ func (s *Store) ListDevicesFor(accountID string) ([]Device, error) {
 }
 
 func (s *Store) RevokeOwned(accountID string, id string, now time.Time) (Device, error) {
-	row := s.db.QueryRow(`SELECT id, name, token_hash, created_at, revoked_at FROM devices WHERE id = ? AND account_id = ?`, id, accountID)
+	row := s.db.QueryRow(`SELECT `+deviceColumns+` FROM devices WHERE id = ? AND account_id = ?`, id, accountID)
 	device, err := scanDevice(row)
 	if err != nil {
 		return Device{}, err
@@ -273,8 +273,16 @@ func (s *Store) RecentSamplesFor(accountID string, provider string, limit int) (
 }
 
 func (s *Store) ListSamplesFor(accountID string, provider string, cursorReceived time.Time, cursorID string, limit int) ([]SampleRecord, error) {
+	return s.HistoryFor(accountID, provider, time.Time{}, time.Time{}, cursorReceived, cursorID, limit)
+}
+
+func (s *Store) HistoryFor(accountID string, provider string, from, until, cursorReceived time.Time, cursorID string, limit int) ([]SampleRecord, error) {
 	query := `SELECT payload_json, device_id, received_at FROM samples WHERE device_id IN (SELECT id FROM devices WHERE account_id = ?) AND (? = '' OR provider = ?)`
 	args := []any{accountID, provider, provider}
+	if !from.IsZero() {
+		query += ` AND rtrim(collected_at,'Z') >= rtrim(?,'Z') AND rtrim(collected_at,'Z') < rtrim(?,'Z')`
+		args = append(args, formatTime(from), formatTime(until))
+	}
 	if cursorID != "" {
 		query += ` AND (received_at < ? OR (received_at = ? AND sample_id < ?))`
 		text := formatTime(cursorReceived)

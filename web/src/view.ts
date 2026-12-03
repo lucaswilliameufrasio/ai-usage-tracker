@@ -141,6 +141,8 @@ export type HistoryPage = {
 };
 
 export type DeviceView = {
+  watchMinutes?: number;
+  watchState?: string;
   id: string;
   name: string;
   createdAt: string;
@@ -930,6 +932,8 @@ const listSchema = object({
 });
 
 const deviceSchema = object({
+  watch_minutes: optional(finiteNumber),
+  watch_state: softString,
   id: string(),
   name: string(),
   created_at: string(),
@@ -1094,6 +1098,8 @@ export function parseDevices(value: unknown): Parsed<DeviceView[]> {
     if (device.output.revoked_at !== undefined) {
       view.revokedAt = device.output.revoked_at;
     }
+    if (device.output.watch_minutes !== undefined) view.watchMinutes = device.output.watch_minutes;
+    if (device.output.watch_state !== undefined) view.watchState = device.output.watch_state;
     devices.push(view);
   }
   return { ok: true, value: devices };

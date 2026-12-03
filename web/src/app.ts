@@ -1,4 +1,5 @@
 import { apiRequest, type ApiResult } from "./api.ts";
+import { historyTools } from "./history-tools.ts";
 import {
   deliveryDetail,
   deliveryLabel,
@@ -692,6 +693,7 @@ function historyView(doc: Document, view: Window, state: AppState, paint: () => 
     : { route: "history" as const, samples: [], hasMore: false, nextCursor: "", problem: "" };
   const wrap = doc.createElement("section");
   wrap.append(pageHead(doc, "Histórico", "Cada linha é uma amostra aceita. Reenviar o mesmo snapshot não cria outra."));
+  wrap.append(historyTools(doc,view.location.origin,state.token,personView(state)));
   if (page.problem !== "") {
     wrap.append(note(doc, page.problem, "problem"));
   }
@@ -756,6 +758,43 @@ function devicesView(doc: Document, view: Window, state: AppState, paint: () => 
         paint();
       });
       item.append(revoke);
+      const watch = doc.createElement("form");
+      watch.append(field(doc, "Avisar após quantos minutos sem coleta? (0 desliga)", "number", "minutes", String(device.watchMinutes ?? 0)));
+      const input = watch.querySelector("input")!;
+      input.min = "0";
+      input.max = "10080";
+      input.required = true;
+      const save = button(doc, "Salvar alerta", "");
+      save.type = "submit";
+      const feedback = el(doc, "p", "meta", "Atraso e retomada são avisados pelos canais da instalação.");
+      feedback.setAttribute("role", "status");
+      watch.append(save, feedback);
+      const status = el(doc, "p", "meta", "");
+      status.hidden = true;
+      if (device.watchState === "late") {
+        status.textContent = "Coleta atrasada";
+        status.className = "headline";
+        status.hidden = false;
+      } else if (device.watchState === "recovered") {
+        status.textContent = "Coleta retomada";
+        status.hidden = false;
+      }
+      watch.addEventListener("submit", async event => {
+        event.preventDefault();
+        save.disabled = true;
+        const minutes = input.valueAsNumber;
+        const result = await apiRequest(view.location.origin, `${devicesRequest(state)}/${encodeURIComponent(device.id)}/watch`, state.token, "PUT", {minutes});
+        feedback.textContent = result.ok ? "Configuração salva." : result.message;
+        if (result.ok) {
+          device.watchMinutes = minutes;
+          if (minutes === 0) {
+            device.watchState = "";
+            status.hidden = true;
+          }
+        }
+        save.disabled = false;
+      });
+      item.append(watch, status);
     }
     list.append(item);
   }

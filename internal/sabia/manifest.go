@@ -9,11 +9,12 @@ import (
 )
 
 const (
-	TemplateID   = "usage-alert-v1"
-	TemplateKey  = "usage.alert"
-	DeploySecret = "sabia.deploy"
-	SendSecret   = "sabia.send"
-	maxField     = 4000
+	TemplateID       = "usage-alert-v1"
+	TemplateKey      = "usage.alert"
+	WatchTemplateKey = "device.watch"
+	DeploySecret     = "sabia.deploy"
+	SendSecret       = "sabia.send"
+	maxField         = 4000
 )
 
 type Template struct {
@@ -102,6 +103,23 @@ func Manifest(link Link, template Template) ([]byte, error) {
 					"used":      "80",
 					"resets_at": "30/10/2026 18:00",
 				},
+			},
+			{
+				"id":               "device-watch-v1",
+				"application_id":   application,
+				"template_key":     WatchTemplateKey,
+				"name":             "Disponibilidade do dispositivo",
+				"channel":          "email",
+				"locale":           "pt-BR",
+				"editor_mode":      "html",
+				"subject_template": "{{title}}",
+				"html_source":      "<p>{{message}}</p>",
+				"text_source":      "{{message}}",
+				"variables": []map[string]any{
+					{"key": "title", "label": "Evento", "type": "string", "required": true, "example": "Coleta atrasada"},
+					{"key": "message", "label": "Mensagem", "type": "string", "required": true, "example": "Coleta atrasada: Notebook"},
+				},
+				"preview_data": map[string]string{"title": "Coleta atrasada", "message": "Coleta atrasada: Notebook"},
 			},
 		},
 	}

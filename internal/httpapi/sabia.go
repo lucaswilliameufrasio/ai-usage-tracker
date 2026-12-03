@@ -501,7 +501,7 @@ func (s *Server) sendSabia(link store.SabiaLink, delivery store.SabiaDelivery) (
 	if err != nil {
 		return "", err
 	}
-	accepted, err := sabia.SendMessage(context.Background(), s.SabiaHTTP, link.Origin, string(secret), delivery.IdempotencyKey, sabia.Message{
+	message := sabia.Message{
 		To:       link.Recipient,
 		Template: sabia.TemplateKey,
 		Locale:   "pt-BR",
@@ -511,7 +511,12 @@ func (s *Server) sendSabia(link store.SabiaLink, delivery store.SabiaDelivery) (
 			"used":      delivery.UsedLabel,
 			"resets_at": delivery.ResetsLabel,
 		},
-	})
+	}
+	if delivery.Kind == "device_late" || delivery.Kind == "device_recovered" {
+		message.Template = sabia.WatchTemplateKey
+		message.Data = map[string]string{"title": delivery.Title, "message": delivery.Body}
+	}
+	accepted, err := sabia.SendMessage(context.Background(), s.SabiaHTTP, link.Origin, string(secret), delivery.IdempotencyKey, message)
 	if err != nil {
 		return "", err
 	}

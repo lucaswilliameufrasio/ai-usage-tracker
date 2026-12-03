@@ -28,17 +28,21 @@ var (
 
 const observationCap = 240
 
-const schemaVersion = 7
+const schemaVersion = 9
 
 const deliveryColumns = `id, idempotency_key, subscription_id, kind, provider, title, body, status, detail, attempts, next_attempt_at, created_at, updated_at`
 
 type Device struct {
-	ID        string
-	Name      string
-	TokenHash string
-	CreatedAt time.Time
-	RevokedAt *time.Time
+	ID           string
+	Name         string
+	TokenHash    string
+	CreatedAt    time.Time
+	RevokedAt    *time.Time
+	WatchMinutes int
+	WatchState   string
 }
+
+const deviceColumns = `id, name, token_hash, created_at, revoked_at, watch_minutes, watch_state`
 
 type Settings struct {
 	StaleAfter     time.Duration
@@ -172,9 +176,33 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
+	if version < 8 {
+		if err := s.migrateWatch(`ALTER TABLE devices ADD COLUMN watch_minutes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE devices ADD COLUMN last_contact INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE devices ADD COLUMN watch_state TEXT NOT NULL DEFAULT '';
+PRAGMA user_version=8`); err != nil {
+			return err
+		}
+	}
+	if version < 9 {
+		return s.migrateWatch(`ALTER TABLE devices ADD COLUMN watch_late_contact INTEGER NOT NULL DEFAULT 0;
+UPDATE devices SET watch_late_contact = last_contact WHERE watch_state = 'late';
+PRAGMA user_version=9`)
+	}
 	return nil
 }
 
+func (s *Store) migrateWatch(schema string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(schema); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 func (s *Store) migrateV1() error {
 	schema := `
 CREATE TABLE operator (
@@ -504,12 +532,12 @@ func (s *Store) Enroll(codeHash string, deviceID string, name string, tokenHash 
 }
 
 func (s *Store) DeviceByTokenHash(hash string) (Device, error) {
-	row := s.db.QueryRow(`SELECT id, name, token_hash, created_at, revoked_at FROM devices WHERE token_hash = ?`, hash)
+	row := s.db.QueryRow(`SELECT `+deviceColumns+` FROM devices WHERE token_hash = ?`, hash)
 	return scanDevice(row)
 }
 
 func (s *Store) ListDevices() ([]Device, error) {
-	rows, err := s.db.Query(`SELECT id, name, token_hash, created_at, revoked_at FROM devices ORDER BY created_at ASC, id ASC`)
+	rows, err := s.db.Query(`SELECT ` + deviceColumns + ` FROM devices ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -558,6 +586,9 @@ func (s *Store) InsertSample(deviceID string, sample contract.Sample, receivedAt
 			return false, unmarshalErr
 		}
 		if contract.SameSample(stored, sample) {
+			if err := recordContact(tx, deviceID, receivedAt); err != nil {
+				return false, err
+			}
 			return false, tx.Commit()
 		}
 		return false, ErrConflict
@@ -575,6 +606,9 @@ func (s *Store) InsertSample(deviceID string, sample contract.Sample, receivedAt
 	if err != nil {
 		return false, err
 	}
+	if err := recordContact(tx, deviceID, receivedAt); err != nil {
+		return false, err
+	}
 	return true, tx.Commit()
 }
 
@@ -588,6 +622,11 @@ func (s *Store) UpsertReport(deviceID string, report contract.SourceReport, rece
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// A report counts as contact, even when the source is unavailable or
+	// unchanged. A rejected report rolls back this write with the observation.
+	if err := recordContact(tx, deviceID, receivedAt); err != nil {
+		return err
+	}
 	var existing string
 	err = tx.QueryRow(`SELECT payload_json FROM source_reports WHERE report_id = ?`, report.ReportID).Scan(&existing)
 	if err == nil {
@@ -924,7 +963,7 @@ func (s *Store) ExpirePendingForSubscription(subscriptionID string, when time.Ti
 }
 
 func (s *Store) getDevice(id string) (Device, error) {
-	row := s.db.QueryRow(`SELECT id, name, token_hash, created_at, revoked_at FROM devices WHERE id = ?`, id)
+	row := s.db.QueryRow(`SELECT `+deviceColumns+` FROM devices WHERE id = ?`, id)
 	return scanDevice(row)
 }
 
@@ -936,7 +975,7 @@ func scanDevice(row scanner) (Device, error) {
 	var device Device
 	var created string
 	var revoked sql.NullString
-	err := row.Scan(&device.ID, &device.Name, &device.TokenHash, &created, &revoked)
+	err := row.Scan(&device.ID, &device.Name, &device.TokenHash, &created, &revoked, &device.WatchMinutes, &device.WatchState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Device{}, ErrNotFound
 	}

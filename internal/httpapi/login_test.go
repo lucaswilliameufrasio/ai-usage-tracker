@@ -175,6 +175,23 @@ func TestGitHubSessionIsolatesTheAccount(t *testing.T) {
 	officeDevice, officeToken := enrollNamed(t, handler, operator, nil, "mesa")
 	postSample(t, handler, personToken, "pessoa-aaaa")
 	postSample(t, handler, officeToken, "outra-bbbb")
+	rangeQuery := "?provider=claude&from=2026-10-30T00:00:00Z&until=2026-10-31T00:00:00Z"
+	ownHistory := trip(t, handler, http.MethodGet, "/v1/account/samples"+rangeQuery, "", session, nil)
+	if ownHistory.Code != 200 || !strings.Contains(ownHistory.Body, "pessoa-aaaa") || strings.Contains(ownHistory.Body, "outra-bbbb") {
+		t.Fatal("filtro da conta", ownHistory.Code)
+	}
+	foreign := trip(t, handler, http.MethodGet, "/v1/account/samples"+rangeQuery+"&account=", "", session, nil)
+	if foreign.Code != 422 {
+		t.Fatal("filtro de conta alheia", foreign.Code)
+	}
+	watch := trip(t, handler, http.MethodPut, "/v1/account/devices/"+officeDevice+"/watch", "", session, map[string]int{"minutes": 5})
+	if watch.Code != 404 {
+		t.Fatal("alerta de dispositivo alheio", watch.Code)
+	}
+	watch = trip(t, handler, http.MethodPut, "/v1/account/devices/"+personDevice+"/watch", "", session, map[string]int{"minutes": 5})
+	if watch.Code != 200 {
+		t.Fatal("alerta do dispositivo próprio", watch.Code)
+	}
 	personSamples := trip(t, handler, http.MethodGet, "/v1/account/samples?limit=20", "", session, nil)
 	if personSamples.Code != http.StatusOK || !strings.Contains(personSamples.Body, "pessoa-aaaa") || strings.Contains(personSamples.Body, "outra-bbbb") {
 		t.Fatalf("amostras da pessoa %d", personSamples.Code)

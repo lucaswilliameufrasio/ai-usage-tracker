@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -68,6 +69,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/enrollment-codes", s.operator(s.createEnrollment))
 	mux.HandleFunc("POST /v1/devices", s.enroll)
 	mux.HandleFunc("GET /v1/devices", s.operator(s.listDevices))
+	mux.HandleFunc("PUT /v1/devices/{id}/watch", s.operator(func(w http.ResponseWriter, r *http.Request) { s.configureWatch(w, r, "", true) }))
+	mux.HandleFunc("PUT /v1/account/devices/{id}/watch", s.person(func(w http.ResponseWriter, r *http.Request, session store.PersonSession) {
+		s.configureWatch(w, r, session.AccountID, false)
+	}))
 	mux.HandleFunc("POST /v1/devices/{id}/revoke", s.operator(s.revokeDevice))
 	mux.HandleFunc("GET /v1/device", s.device(s.currentDevice))
 	mux.HandleFunc("POST /v1/samples", s.device(s.ingestSample))
@@ -232,9 +237,11 @@ func writeDevices(w http.ResponseWriter, devices []store.Device) {
 	data := make([]map[string]any, 0, len(devices))
 	for _, device := range devices {
 		item := map[string]any{
-			"id":         device.ID,
-			"name":       device.Name,
-			"created_at": device.CreatedAt,
+			"watch_minutes": device.WatchMinutes,
+			"watch_state":   device.WatchState,
+			"id":            device.ID,
+			"name":          device.Name,
+			"created_at":    device.CreatedAt,
 		}
 		if device.RevokedAt != nil {
 			item["revoked_at"] = device.RevokedAt.UTC()
@@ -341,7 +348,23 @@ func (s *Server) writeSamples(w http.ResponseWriter, r *http.Request, accountID 
 		cursorTime = decoded.received
 		cursorID = decoded.id
 	}
-	records, err := s.listedSamples(accountID, provider, cursorTime, cursorID, limit+1)
+	var records []store.SampleRecord
+	var err error
+	query := r.URL.Query()
+	if query.Has("from") || query.Has("until") || query.Has("account") {
+		from, e1 := time.Parse(time.RFC3339, query.Get("from"))
+		until, e2 := time.Parse(time.RFC3339, query.Get("until"))
+		if e1 != nil || e2 != nil || !until.After(from) || (accountID != "" && query.Has("account")) {
+			apierr.Write(w, apierr.Invalid([]apierr.FieldError{{Field: "from", Message: "Período ou conta inválidos."}}))
+			return
+		}
+		if accountID == "" {
+			accountID = query.Get("account")
+		}
+		records, err = s.Store.HistoryFor(accountID, provider, from, until, cursorTime, cursorID, limit+1)
+	} else {
+		records, err = s.listedSamples(accountID, provider, cursorTime, cursorID, limit+1)
+	}
 	if err != nil {
 		apierr.Write(w, err)
 		return
@@ -684,6 +707,13 @@ func (s *Server) planAlerts(sample contract.Sample) error {
 	if err != nil {
 		return err
 	}
+	if err := s.planIntents(intents, quiet, settings.Timezone); err != nil {
+		return err
+	}
+	return s.flush()
+}
+
+func (s *Server) planIntents(intents []alert.Intent, quiet bool, timezone string) error {
 	subs, err := s.Store.ListSubscriptions()
 	if err != nil {
 		return err
@@ -705,11 +735,11 @@ func (s *Server) planAlerts(sample contract.Sample) error {
 		if err := s.planEmail(intent, quiet); err != nil {
 			return err
 		}
-		if err := s.planSabia(intent, quiet, settings.Timezone, sabiaReady); err != nil {
+		if err := s.planSabia(intent, quiet, timezone, sabiaReady); err != nil {
 			return err
 		}
 	}
-	return s.flush()
+	return nil
 }
 
 func (s *Server) planPush(intent alert.Intent, quiet bool, active []store.PushSubscription) error {
@@ -771,7 +801,74 @@ func (s *Server) FlushDue() error {
 	if s.Now == nil {
 		s.Now = func() time.Time { return time.Now().UTC() }
 	}
+	if err := s.planDueWatches(); err != nil {
+		// Failure to plan new notices must not stop existing deliveries.
+		return errors.Join(err, s.flush())
+	}
 	return s.flush()
+}
+
+func (s *Server) planDueWatches() error {
+	now := s.Now()
+	changes, err := s.Store.WatchChanges(now)
+	if err != nil {
+		return err
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	settings, err := s.Store.Settings()
+	if err != nil {
+		return err
+	}
+	quiet, err := alert.Quiet(now, settings.QuietStart, settings.QuietEnd, settings.Timezone)
+	if err != nil || quiet {
+		// Re-evaluate after quiet hours. An outage that began and ended
+		// during the quiet interval needs neither notice.
+		return err
+	}
+	for _, change := range changes {
+		title := "Coleta atrasada"
+		if change.State == "recovered" {
+			title = "Coleta retomada"
+		}
+		intent := alert.Intent{
+			Kind:  "device_" + change.State,
+			Key:   fmt.Sprintf("watch|%s|%s|%d", change.ID, change.State, change.Contact),
+			Title: title, Body: title + ": " + change.Name,
+		}
+		if err := s.planIntents([]alert.Intent{intent}, false, settings.Timezone); err != nil {
+			return err
+		}
+		if err := s.Store.MarkWatch(change); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) configureWatch(w http.ResponseWriter, r *http.Request, account string, operator bool) {
+	var body struct {
+		Minutes *int `json:"minutes"`
+	}
+	if err := s.decode(w, r, &body); err != nil {
+		apierr.Write(w, err)
+		return
+	}
+	if body.Minutes == nil || *body.Minutes < 0 || *body.Minutes > 10080 {
+		apierr.Write(w, apierr.Invalid([]apierr.FieldError{{Field: "minutes", Message: "Informe de 0 a 10080 minutos."}}))
+		return
+	}
+	err := s.Store.ConfigureWatch(r.PathValue("id"), account, operator, *body.Minutes, s.Now())
+	if errors.Is(err, store.ErrNotFound) {
+		apierr.Write(w, apierr.New(404, apierr.CodeDeviceNotFound, "Dispositivo não encontrado."))
+		return
+	}
+	if err != nil {
+		apierr.Write(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]int{"minutes": *body.Minutes})
 }
 
 func (s *Server) flush() error {

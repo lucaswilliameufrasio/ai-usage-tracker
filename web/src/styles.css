@@ -1181,3 +1181,7 @@ textarea {
   button,
   input { transition: none; }
 }
+.history-tools { margin: 1rem 0; }
+.history-tools summary { cursor: pointer; font-weight: 600; }
+.history-tools label { display: inline-grid; gap: .25rem; margin: .5rem; }
+.history-tools svg { display: block; width: min(100%, 40rem); border: 1px solid currentColor; }

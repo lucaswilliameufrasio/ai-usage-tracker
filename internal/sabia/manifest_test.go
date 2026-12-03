@@ -16,8 +16,12 @@ func TestManifestOmitsApplicationWhenEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	templates, _ := body["templates"].([]any)
-	if len(templates) != 1 {
+	if len(templates) != 2 {
 		t.Fatal("template")
+	}
+	watch, _ := templates[1].(map[string]any)
+	if watch["template_key"] != WatchTemplateKey || watch["id"] != "device-watch-v1" {
+		t.Fatal("template de disponibilidade")
 	}
 	item, _ := templates[0].(map[string]any)
 	if _, ok := item["application_id"]; !ok {

@@ -86,7 +86,7 @@ func maintenance(command string, args []string) int {
 	case "restore":
 		err = runRestore(args, os.Stdout)
 	default:
-		fmt.Fprintln(os.Stderr, "Use backup ou restore.")
+		fmt.Fprintln(os.Stderr, "Use backup or restore.")
 		return 2
 	}
 	if err != nil {

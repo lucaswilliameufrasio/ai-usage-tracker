@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ai-usage-tracker/internal/agent"
 	"ai-usage-tracker/internal/spool"
@@ -18,6 +19,28 @@ type fakeRunner struct {
 	calls   []string
 	answers map[string]string
 	fail    map[string]bool
+}
+
+func TestDoctorQueueAgeAndDestination(t *testing.T) {
+	cfg := agent.File{API: "https://a.example", Spool: filepath.Join(t.TempDir(), "queue")}
+	cfg.TokenFile = filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(cfg.TokenFile, []byte("original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := spool.Bind(cfg.Spool, cfg.API, "original", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := spool.Save(cfg.Spool, []spool.Item{{State: spool.StatePending, QueuedAt: time.Now().Add(-2 * time.Hour)}}); err != nil {
+		t.Fatal(err)
+	}
+	m := Manager{}
+	if check := m.queueCheck(cfg); check.Status != Warn || !strings.Contains(check.Detail, "1 items waiting") || !strings.Contains(check.Detail, "oldest: 2h") {
+		t.Fatal(check)
+	}
+	cfg.API = "https://b.example"
+	if check := m.queueCheck(cfg); check.Status != OK {
+		t.Fatal(check)
+	}
 }
 
 func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string, error) {
@@ -298,6 +321,13 @@ func TestDoctorNamesWhatIsWrong(t *testing.T) {
 	runner.answers["loginctl show-user 1000 -p Linger --value"] = "no"
 	items := []spool.Item{{Kind: spool.KindSample, State: spool.StateBlocked, Body: []byte(`{"provider":"claude"}`)}}
 	if err := spool.Save(cfg.Spool, items); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(cfg.TokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := spool.Bind(cfg.Spool, cfg.API, strings.TrimSpace(string(raw)), true); err != nil {
 		t.Fatal(err)
 	}
 	checks := manager.Doctor(context.Background(), DoctorInput{Config: cfg, ConfigPath: "agent.json"})

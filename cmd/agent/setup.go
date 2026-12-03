@@ -28,6 +28,7 @@ const (
 )
 
 type wizardOptions struct {
+	reenroll    bool
 	in          io.Reader
 	out         io.Writer
 	home        string
@@ -58,9 +59,6 @@ func terminal() bool {
 func runWizard(opts wizardOptions) (agent.File, string, string, error) {
 	reader := bufio.NewReader(opts.in)
 	current := opts.saved
-	if current.TokenFile == "" {
-		current.TokenFile = opts.tokenPath
-	}
 	if current.Spool == "" {
 		current.Spool = opts.spoolPath
 	}
@@ -88,10 +86,14 @@ func runWizard(opts wizardOptions) (agent.File, string, string, error) {
 		nameDefault = name
 		code := ""
 		serverChanged := opts.saved.API != "" && api != opts.saved.API
-		if !tokenReady(opts.tokenPath) || serverChanged {
+		tokenPath := opts.saved.TokenFile
+		if tokenPath == "" {
+			tokenPath = opts.tokenPath
+		}
+		if !tokenReady(tokenPath) || serverChanged || opts.reenroll {
 			codeBody := "Create a code under Devices and paste it here. It is not saved in the configuration."
-			if serverChanged && tokenReady(opts.tokenPath) {
-				codeBody = "The server changed, so this device must be enrolled again. Create a code under Devices on the new server and paste it here. The old token is replaced."
+			if serverChanged && tokenReady(tokenPath) {
+				codeBody = "The server changed, so this device must be enrolled again. Create a code under Devices on the new server and paste it here. The previous token and queue are kept separately."
 			}
 			code, err = ask(reader, opts, "Code", codeBody, "", false, false)
 			if err != nil {
@@ -124,8 +126,8 @@ func runWizard(opts wizardOptions) (agent.File, string, string, error) {
 		}
 		file := agent.File{
 			API:        api,
-			TokenFile:  opts.tokenPath,
-			Spool:      opts.spoolPath,
+			TokenFile:  tokenPath,
+			Spool:      current.Spool,
 			ClaudeFile: claude,
 			CodexDir:   codex,
 			AgyCommand: agyCommand,
@@ -324,7 +326,7 @@ func tokenReady(path string) bool {
 	return info.Size() > 0
 }
 
-func openWizard(saved agent.File, paths agent.Paths) (agent.File, string, string, error) {
+func openWizard(saved agent.File, paths agent.Paths, reenroll bool) (agent.File, string, string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return agent.File{}, "", "", err
@@ -336,6 +338,7 @@ func openWizard(saved agent.File, paths agent.Paths) (agent.File, string, string
 		now:         time.Now().UTC(),
 		interactive: true,
 		saved:       saved,
+		reenroll:    reenroll,
 		tokenPath:   paths.Token,
 		spoolPath:   paths.Spool,
 	})

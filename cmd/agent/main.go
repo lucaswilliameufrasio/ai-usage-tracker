@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ai-usage-tracker/internal/agent"
+	"ai-usage-tracker/internal/spool"
 )
 
 func main() {
@@ -60,6 +61,7 @@ func run(args []string) {
 	api := flags.String("api", "", "tracker URL")
 	tokenFile := flags.String("token-file", "", "device token file")
 	spoolPath := flags.String("spool", "spool.json", "local queue")
+	adoptLegacy := flags.Bool("adopt-legacy-queue", false, "confirm the original server and device token for a legacy queue")
 	claudeFile := flags.String("claude-file", "", "local Claude usage file")
 	codexDir := flags.String("codex-dir", "", "Codex rollouts directory")
 	_ = flags.Parse(args)
@@ -67,6 +69,9 @@ func run(args []string) {
 	flags.Visit(func(*flag.Flag) {
 		explicit = true
 	})
+	if *adoptLegacy && flags.NFlag() == 1 {
+		explicit = false
+	}
 	paths, pathErr := agent.DefaultPaths()
 	saved := agent.File{}
 	if pathErr == nil {
@@ -84,11 +89,14 @@ func run(args []string) {
 			fmt.Fprintln(os.Stderr, "run requires --api, --token-file and at least one source")
 			os.Exit(2)
 		}
-		execute(agent.File{
+		os.Exit(runOnce(context.Background(), agent.File{
 			API: *api, TokenFile: *tokenFile, Spool: *spoolPath, ClaudeFile: *claudeFile, CodexDir: *codexDir,
-		})
+		}, *adoptLegacy))
 		return
 	case modeExecute:
+		if *adoptLegacy {
+			os.Exit(runOnce(context.Background(), saved, true))
+		}
 		executeLoop(saved)
 		return
 	case modeNeedTerminal:
@@ -99,11 +107,12 @@ func run(args []string) {
 		fmt.Fprintln(os.Stderr, "could not find the local configuration")
 		os.Exit(1)
 	}
-	finishSetup(saved, paths)
+	finishSetup(saved, paths, false)
 }
 
 func configure(args []string) {
 	flags := flag.NewFlagSet("setup", flag.ExitOnError)
+	reenroll := flags.Bool("reenroll", false, "enroll again even when the server address has not changed")
 	_ = flags.Parse(args)
 	if !terminal() {
 		fmt.Fprintln(os.Stderr, "setup needs a terminal.")
@@ -119,11 +128,11 @@ func configure(args []string) {
 		fmt.Fprintln(os.Stderr, "configuration unreadable")
 		os.Exit(1)
 	}
-	finishSetup(saved, paths)
+	finishSetup(saved, paths, *reenroll)
 }
 
-func finishSetup(saved agent.File, paths agent.Paths) {
-	file, code, name, err := openWizard(saved, paths)
+func finishSetup(saved agent.File, paths agent.Paths, reenroll bool) {
+	file, code, name, err := openWizard(saved, paths, reenroll)
 	if errors.Is(err, errWizardCancelled) {
 		fmt.Fprintln(os.Stderr, "setup cancelled")
 		os.Exit(2)
@@ -132,13 +141,22 @@ func finishSetup(saved agent.File, paths agent.Paths) {
 		fmt.Fprintln(os.Stderr, "setup incomplete")
 		os.Exit(1)
 	}
+	previousAPI := saved.API
+	if previousAPI == "" {
+		previousAPI = file.API
+	}
+	if unknown, err := spool.NeedsLegacyOwner(file.Spool, previousAPI); err != nil || unknown {
+		fmt.Fprintln(os.Stderr, "legacy queue has no confirmed enrollment; use run --adopt-legacy-queue with the original server and device token")
+		os.Exit(1)
+	}
 	if code != "" {
 		result, err := agent.Enroll(context.Background(), nil, file.API, code, name)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "enrollment refused")
 			os.Exit(1)
 		}
-		if err := os.WriteFile(file.TokenFile, []byte(result.Token+"\n"), 0o600); err != nil {
+		file.TokenFile, err = saveEnrollmentToken(paths.Token, result.Token)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "could not write the token")
 			os.Exit(1)
 		}
@@ -153,15 +171,31 @@ func finishSetup(saved agent.File, paths agent.Paths) {
 }
 
 func execute(file agent.File) {
-	os.Exit(runOnce(context.Background(), file))
+	os.Exit(runOnce(context.Background(), file, false))
 }
 
-func runOnce(ctx context.Context, file agent.File) int {
-	result, err := runFile(ctx, file)
+func saveEnrollmentToken(base, token string) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(base), 0o700); err != nil {
+		return "", err
+	}
+	file, err := os.CreateTemp(filepath.Dir(base), filepath.Base(base)+".*")
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := file.WriteString(token + "\n")
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		_ = os.Remove(file.Name())
+		return "", err
+	}
+	return file.Name(), nil
+}
+
+func runOnce(ctx context.Context, file agent.File, adopt bool) int {
+	result, err := runFile(ctx, file, adopt)
 	return report(result, err)
 }
 
-func runFile(ctx context.Context, file agent.File) (agent.Result, error) {
+func runFile(ctx context.Context, file agent.File, adopt bool) (agent.Result, error) {
 	raw, err := os.ReadFile(file.TokenFile)
 	if err != nil {
 		return agent.Result{}, errToken
@@ -170,6 +204,7 @@ func runFile(ctx context.Context, file agent.File) (agent.Result, error) {
 		API:          file.API,
 		Token:        string(trim(raw)),
 		SpoolPath:    file.Spool,
+		AdoptQueue:   adopt,
 		ClaudeFile:   file.ClaudeFile,
 		CodexDir:     file.CodexDir,
 		CodexCommand: codexBinary(file.CodexDir),
@@ -179,6 +214,9 @@ func runFile(ctx context.Context, file agent.File) (agent.Result, error) {
 }
 
 func report(result agent.Result, err error) int {
+	if result.NotQueued > 0 {
+		fmt.Fprintf(os.Stderr, "new batch not queued (%d observations); previous queue preserved\n", result.NotQueued)
+	}
 	if result.CodexLive == "read" {
 		fmt.Fprintln(os.Stderr, "codex: read live from the local command")
 	}
@@ -197,6 +235,10 @@ func report(result agent.Result, err error) int {
 	if errors.Is(err, errToken) {
 		fmt.Fprintln(os.Stderr, "token unreadable")
 		return 1
+	}
+	if errors.Is(err, spool.ErrUnowned) {
+		fmt.Fprintln(os.Stderr, "legacy queue preserved; use run --adopt-legacy-queue with the original server and device token")
+		return 2
 	}
 	if err != nil && !result.Blocked {
 		fmt.Fprintln(os.Stderr, "send incomplete; the local queue was kept")

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -243,7 +244,7 @@ func (m Manager) deviceCheck(ctx context.Context, in DoctorInput, cfg agent.File
 	if err != nil {
 		return Check{Name: "device", Status: Warn, Detail: "could not ask the server about the token", Fix: "run: ai-usage service doctor again"}
 	}
-	const enroll = "create a code under Devices on this server and run: ai-usage setup"
+	const enroll = "create a code under Devices on this server and run: ai-usage setup --reenroll"
 	switch result.State {
 	case agent.TokenAccepted:
 		detail := "the server accepts this device token"
@@ -260,22 +261,56 @@ func (m Manager) deviceCheck(ctx context.Context, in DoctorInput, cfg agent.File
 }
 
 func (m Manager) queueCheck(cfg agent.File) Check {
-	items, err := spool.Load(cfg.Spool)
+	if legacy, err := spool.NeedsLegacyOwner(cfg.Spool, cfg.API); err == nil && legacy {
+		return Check{Name: "queue", Status: Warn, Detail: "legacy queue has no confirmed enrollment", Fix: "run: ai-usage run --adopt-legacy-queue with its original server and device token"}
+	}
+	raw, err := os.ReadFile(cfg.TokenFile)
 	if err != nil {
-		return Check{Name: "queue", Status: Warn, Detail: "local queue unreadable at " + cfg.Spool, Fix: "run: ai-usage run"}
+		return Check{Name: "queue", Status: Fail, Detail: "cannot identify queue without its device token"}
+	}
+	path, err := spool.Destination(cfg.Spool, cfg.API, strings.TrimSpace(string(raw)))
+	if err != nil {
+		return Check{Name: "queue", Status: Fail, Detail: "cannot identify queue destination"}
+	}
+	items, err := spool.Load(path)
+	if err != nil {
+		return Check{Name: "queue", Status: Warn, Detail: "local queue unreadable at " + path, Fix: "run: ai-usage run"}
 	}
 	counts := map[string]int{}
+	var oldest time.Time
 	for _, item := range items {
 		counts[item.State]++
+		if item.State == spool.StatePending {
+			at := item.QueuedAt
+			if at.IsZero() {
+				var times struct {
+					Collected time.Time `json:"collected_at"`
+					Observed  time.Time `json:"observed_at"`
+				}
+				if json.Unmarshal(item.Body, &times) == nil {
+					at = times.Collected
+					if at.IsZero() {
+						at = times.Observed
+					}
+				}
+			}
+			if !at.IsZero() && (oldest.IsZero() || at.Before(oldest)) {
+				oldest = at
+			}
+		}
+	}
+	summary := fmt.Sprintf("%d items waiting to be sent", counts[spool.StatePending])
+	if !oldest.IsZero() {
+		summary += fmt.Sprintf("; oldest: %s", max(time.Duration(0), time.Since(oldest)).Round(time.Second))
 	}
 	if counts[spool.StateBlocked] > 0 {
-		return Check{Name: "queue", Status: Fail, Detail: fmt.Sprintf("%d items blocked: this device was revoked", counts[spool.StateBlocked]), Fix: "create a new code under Devices and run: ai-usage setup"}
+		return Check{Name: "queue", Status: Fail, Detail: fmt.Sprintf("%d items blocked: this device was revoked; %s", counts[spool.StateBlocked], summary), Fix: "create a new code under Devices and run: ai-usage setup --reenroll"}
 	}
 	if counts[spool.StateRejected] > 0 {
-		return Check{Name: "queue", Status: Warn, Detail: fmt.Sprintf("%d items were rejected by the server and kept", counts[spool.StateRejected]), Fix: "run: ai-usage run and read the per-item lines"}
+		return Check{Name: "queue", Status: Warn, Detail: fmt.Sprintf("%d items were rejected by the server and kept; %s", counts[spool.StateRejected], summary), Fix: "run: ai-usage run and read the per-item lines"}
 	}
 	if counts[spool.StatePending] > 0 {
-		return Check{Name: "queue", Status: Warn, Detail: fmt.Sprintf("%d items waiting to be sent", counts[spool.StatePending]), Fix: "they go out on the next pass"}
+		return Check{Name: "queue", Status: Warn, Detail: summary, Fix: "they go out on the next pass"}
 	}
 	return Check{Name: "queue", Status: OK, Detail: "empty"}
 }

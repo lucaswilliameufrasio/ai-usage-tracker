@@ -13,6 +13,7 @@ import (
 
 	"ai-usage-tracker/internal/apierr"
 	"ai-usage-tracker/internal/collect"
+	"ai-usage-tracker/internal/contract"
 	"ai-usage-tracker/internal/spool"
 )
 
@@ -20,6 +21,7 @@ type Config struct {
 	API          string
 	Token        string
 	SpoolPath    string
+	AdoptQueue   bool
 	ClaudeFile   string
 	CodexDir     string
 	CodexCommand string
@@ -35,6 +37,7 @@ type Result struct {
 	Rejected  int
 	Pending   int
 	Blocked   bool
+	NotQueued int
 	CodexLive string
 	AgyLive   string
 	Outcomes  []Outcome
@@ -74,26 +77,30 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	if cfg.Client == nil {
 		cfg.Client = &http.Client{Timeout: 10 * time.Second}
 	}
+	codexDir := cfg.CodexDir
+	codexLive := ""
+	var live *contract.Sample
+	if codexDir != "" && cfg.CodexCommand != "" {
+		live, _ = collect.ReadCodexLive(ctx, cfg.CodexCommand, cfg.Now)
+		codexLive = "fallback"
+		if live != nil {
+			codexDir = ""
+			codexLive = "read"
+		}
+	}
 	batch, err := collect.Read(collect.Request{
 		ClaudeFile: cfg.ClaudeFile,
-		CodexDir:   cfg.CodexDir,
+		CodexDir:   codexDir,
 		Now:        cfg.Now,
 	})
 	if err != nil {
-		if !errors.Is(err, collect.ErrNoSource) || cfg.AgyCommand == "" {
+		if !errors.Is(err, collect.ErrNoSource) || (cfg.AgyCommand == "" && live == nil) {
 			return Result{}, err
 		}
 		batch = collect.Batch{}
 	}
-	codexLive := ""
-	if cfg.CodexDir != "" && cfg.CodexCommand != "" {
-		live, liveErr := collect.ReadCodexLive(ctx, cfg.CodexCommand, cfg.Now)
-		if liveErr == nil && live != nil {
-			batch = collect.PreferCodex(batch, *live)
-			codexLive = "read"
-		} else {
-			codexLive = "fallback"
-		}
+	if live != nil {
+		batch.Samples = append(batch.Samples, *live)
 	}
 	agyLive := ""
 	if cfg.AgyCommand != "" {
@@ -111,20 +118,59 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 		if err != nil {
 			return Result{CodexLive: codexLive, AgyLive: agyLive}, err
 		}
-		incoming = append(incoming, spool.Item{Kind: spool.KindSample, State: spool.StatePending, Body: body})
+		incoming = append(incoming, spool.Item{Kind: spool.KindSample, State: spool.StatePending, Body: body, QueuedAt: cfg.Now})
 	}
 	for _, report := range batch.Reports {
 		body, err := report.Canonical()
 		if err != nil {
 			return Result{CodexLive: codexLive, AgyLive: agyLive}, err
 		}
-		incoming = append(incoming, spool.Item{Kind: spool.KindReport, State: spool.StatePending, Body: body})
+		incoming = append(incoming, spool.Item{Kind: spool.KindReport, State: spool.StatePending, Body: body, QueuedAt: cfg.Now})
 	}
-	items, err := spool.Merge(cfg.SpoolPath, incoming)
+	cfg.SpoolPath, err = spool.Bind(cfg.SpoolPath, cfg.API, cfg.Token, cfg.AdoptQueue)
 	if err != nil {
-		return Result{CodexLive: codexLive, AgyLive: agyLive}, err
+		return Result{}, err
+	}
+	lock, err := spool.Lock(cfg.SpoolPath)
+	if err != nil {
+		return Result{}, err
+	}
+	defer lock.Close()
+	items, err := spool.Merge(cfg.SpoolPath, incoming)
+	var drained Result
+	if errors.Is(err, spool.ErrFull) {
+		items, err = spool.Load(cfg.SpoolPath)
+		if err == nil {
+			alreadyQueued := make(map[string]bool, len(items))
+			for _, item := range items {
+				alreadyQueued[spool.Identity(item)] = true
+			}
+			newItems := incoming[:0]
+			for _, item := range incoming {
+				if !alreadyQueued[spool.Identity(item)] {
+					newItems = append(newItems, item)
+				}
+			}
+			incoming = newItems
+			drained, err = send(ctx, cfg, items)
+		}
+		if err != nil {
+			drained.NotQueued = len(incoming)
+			return drained, fmt.Errorf("queue full; new observations were not queued: %w", err)
+		}
+		items, err = spool.Merge(cfg.SpoolPath, incoming)
+	}
+	if err != nil {
+		drained.CodexLive, drained.AgyLive = codexLive, agyLive
+		drained.NotQueued = len(incoming)
+		return drained, err
 	}
 	result, err := send(ctx, cfg, items)
+	result.Accepted += drained.Accepted
+	result.Duplicate += drained.Duplicate
+	result.Rejected += drained.Rejected
+	result.Collected += drained.Collected
+	result.Outcomes = append(drained.Outcomes, result.Outcomes...)
 	result.CodexLive = codexLive
 	result.AgyLive = agyLive
 	return result, err
@@ -142,7 +188,7 @@ func send(ctx context.Context, cfg Config, items []spool.Item) (Result, error) {
 			}
 		}
 		if changed {
-			if err := spool.Save(cfg.SpoolPath, items); err != nil {
+			if _, err := persist(cfg.SpoolPath, items); err != nil {
 				return Result{}, err
 			}
 		}
@@ -175,7 +221,7 @@ func send(ctx context.Context, cfg Config, items []spool.Item) (Result, error) {
 					items[j].State = spool.StateBlocked
 				}
 			}
-			if err := spool.Save(cfg.SpoolPath, items); err != nil {
+			if _, err := persist(cfg.SpoolPath, items); err != nil {
 				return result, err
 			}
 			result.Blocked = true
@@ -193,7 +239,7 @@ func send(ctx context.Context, cfg Config, items []spool.Item) (Result, error) {
 			result.Accepted++
 			continue
 		}
-		if status >= 400 && status < 500 {
+		if status >= 400 && status < 500 && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout {
 			result.Outcomes = append(result.Outcomes, outcomeOf(items[i], "rejected", code))
 			items[i].State = spool.StateRejected
 			result.Rejected++
@@ -205,7 +251,7 @@ func send(ctx context.Context, cfg Config, items []spool.Item) (Result, error) {
 		}
 		result.Pending = countState(kept, spool.StatePending)
 		result.Outcomes = append(result.Outcomes, outcomesFrom(items, i, "pending")...)
-		return result, fmt.Errorf("resposta %d", status)
+		return result, fmt.Errorf("server returned HTTP %d", status)
 	}
 	kept, err := persist(cfg.SpoolPath, items)
 	if err != nil {
@@ -247,6 +293,7 @@ func persist(path string, items []spool.Item) ([]spool.Item, error) {
 		}
 		kept = append(kept, item)
 	}
+	kept = spool.TrimRejected(kept)
 	if err := spool.Save(path, kept); err != nil {
 		return nil, err
 	}
@@ -292,7 +339,7 @@ func Enroll(ctx context.Context, client *http.Client, api string, code string, n
 		return Enrollment{}, err
 	}
 	if resp.StatusCode != http.StatusCreated {
-		return Enrollment{}, fmt.Errorf("enrolamento recusado")
+		return Enrollment{}, errors.New("enrollment refused")
 	}
 	var payload struct {
 		DeviceID string `json:"device_id"`

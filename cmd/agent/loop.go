@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ai-usage-tracker/internal/agent"
+	"ai-usage-tracker/internal/spool"
 )
 
 const (
@@ -26,7 +27,7 @@ func executeLoop(file agent.File) {
 	defer stop()
 	fmt.Fprintln(os.Stderr, "the agent repeats every 5 minutes; Ctrl+C waits for the current send and keeps the queue")
 	os.Exit(runPasses(ctx, repeatEvery, passBudget, passWithUpdate(ctx, file, func(sendCtx context.Context) (agent.Result, error) {
-		return runFile(sendCtx, file)
+		return runFile(sendCtx, file, false)
 	}), waitInterruptible))
 }
 
@@ -57,6 +58,9 @@ func runPasses(ctx context.Context, interval time.Duration, budget time.Duration
 		cancel()
 		code := report(result, err)
 		if result.Blocked || errors.Is(err, errToken) {
+			return code
+		}
+		if errors.Is(err, spool.ErrUnowned) {
 			return code
 		}
 		if ctx.Err() != nil {

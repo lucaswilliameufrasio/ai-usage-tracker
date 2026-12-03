@@ -5,9 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 const MaxItems = 100
+const maxRejected = 100
 
 const (
 	KindSample    = "sample"
@@ -20,9 +22,10 @@ const (
 var ErrFull = errors.New("spool full")
 
 type Item struct {
-	Kind  string          `json:"kind"`
-	State string          `json:"state"`
-	Body  json.RawMessage `json:"body"`
+	Kind     string          `json:"kind"`
+	State    string          `json:"state"`
+	Body     json.RawMessage `json:"body"`
+	QueuedAt time.Time       `json:"queued_at,omitzero"`
 }
 
 func Load(path string) ([]Item, error) {
@@ -84,24 +87,52 @@ func Merge(path string, incoming []Item) ([]Item, error) {
 		return nil, err
 	}
 	seen := map[string]struct{}{}
+	active := 0
 	for _, item := range items {
 		seen[Identity(item)] = struct{}{}
+		if item.State != StateRejected {
+			active++
+		}
 	}
 	for _, item := range incoming {
 		id := Identity(item)
 		if _, ok := seen[id]; ok {
 			continue
 		}
-		if len(items) >= MaxItems {
+		if active >= MaxItems {
 			return nil, ErrFull
 		}
 		items = append(items, item)
+		active++
 		seen[id] = struct{}{}
 	}
 	if err := Save(path, items); err != nil {
 		return nil, err
 	}
 	return items, nil
+}
+
+// Keep a bounded history of terminal rejections, outside the active limit.
+func TrimRejected(items []Item) []Item {
+	rejected := 0
+	for _, item := range items {
+		if item.State == StateRejected {
+			rejected++
+		}
+	}
+	excess := rejected - maxRejected
+	if excess <= 0 {
+		return items
+	}
+	kept := items[:0]
+	for _, item := range items {
+		if item.State == StateRejected && excess > 0 {
+			excess--
+			continue
+		}
+		kept = append(kept, item)
+	}
+	return kept
 }
 
 func Identity(item Item) string {

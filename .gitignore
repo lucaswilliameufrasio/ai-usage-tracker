@@ -18,7 +18,9 @@
 /web/node_modules/
 vapid.json
 spool.json
+spool.json.*
 device.token
+device.token.*
 *.db
 *.db-shm
 *.db-wal

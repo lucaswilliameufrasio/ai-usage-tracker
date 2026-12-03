@@ -104,14 +104,34 @@ async function exercise(origin: string, work: string, agentBin: string): Promise
     "--name", "notebook",
     "--out", tokenFile,
   ], 0, fixtureEnv);
-  await runAgent(repoRoot, [
+  const runArgs = [
     agentBin, "run",
     "--api", origin,
     "--token-file", tokenFile,
     "--spool", spool,
     "--claude-file", path.join(repoRoot, "fixtures/synthetic/claude-cache.json"),
     "--codex-dir", path.join(repoRoot, "fixtures/synthetic/codex"),
-  ], 0, fixtureEnv);
+  ];
+  const legacyCollected = Date.parse("2025-01-01T12:00:00Z");
+  const legacy = JSON.stringify([{
+    kind: "sample",
+    state: "pending",
+    body: {
+      sample_id: "legacy-before-upgrade",
+      provider: "claude",
+      collected_at: new Date(legacyCollected).toISOString(),
+      windows: [{ name: "five_hour", used: 22, limit: 100, unit: "percent", resets_at: new Date(legacyCollected + 3600000).toISOString() }],
+    },
+  }]);
+  await writeFile(spool, legacy, { mode: 0o600 });
+  await runAgent(repoRoot, runArgs, 2, fixtureEnv);
+  if (await readFile(spool, "utf8") !== legacy) {
+    throw new Error("o agente alterou a fila anterior sem confirmar o vínculo");
+  }
+  await runAgent(repoRoot, [...runArgs, "--adopt-legacy-queue"], 0, fixtureEnv);
+  if ((await readFile(spool, "utf8")).trim() !== "[]") {
+    throw new Error("a fila antiga não escoou depois de confirmar o vínculo");
+  }
   click(root, "[data-action='close-overlay']");
   await openScreen(view, root, "/", "overview");
   await waitFor(root, (text) => text.includes("86%") && text.includes("25%"), "percentuais na visão");
@@ -141,6 +161,9 @@ async function exercise(origin: string, work: string, agentBin: string): Promise
   }
   const history = await readJson(origin, "/v1/samples?limit=20", operator);
   const encoded = JSON.stringify(history);
+  if (!encoded.includes("legacy-before-upgrade")) {
+    throw new Error("a observação da fila antiga não apareceu no histórico");
+  }
   for (const canary of canaries) {
     if (encoded.includes(canary)) {
       throw new Error("canário no histórico da API");

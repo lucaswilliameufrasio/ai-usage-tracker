@@ -1,0 +1,12 @@
+{
+  "location": {"directory": "/synthetic"},
+  "data": {
+    "workspace": {"id": "synthetic", "usageURL": "https://example.test/usage"},
+    "budgets": [],
+    "go": {
+      "rolling": {"percent": 22, "limited": false, "resetsAt": 1796047200000},
+      "weekly": {"percent": 80, "limited": false, "resetsAt": 1796515200000},
+      "monthly": {"percent": 100, "limited": true, "resetsAt": 1796083200000}
+    }
+  }
+}

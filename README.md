@@ -21,7 +21,9 @@ Os flags continuam o caminho de script. Nesse modo o agente não procura o diret
 
 Cada fila pertence ao endereço **e à credencial do dispositivo**. Ao trocar de servidor ou rodar `ai-usage setup --reenroll`, o agente guarda o token e a fila anteriores separadamente. Voltar ao endereço com um token novo abre uma fila nova; para enviar as pendências antigas é preciso usar a credencial original ainda válida.
 
-Uma fila antiga não vazia e sem identificação exige `ai-usage run --adopt-legacy-queue` uma vez, com a configuração original. Em scripts, informe o `--api`, o `--token-file` e o `--spool` originais junto das flags de coleta. Se não souber qual era o vínculo, preserve a fila e comece com outro arquivo. Conserve juntos o arquivo da fila e seus marcadores `.owner` e `.destination`, quando presentes. As últimas 100 observações rejeitadas ficam disponíveis para diagnóstico fora do limite de envio.
+O agente recusa uma fila antiga não vazia e sem identificação. No Linux, o serviço gerado não reinicia após essa saída (código 2). Faça uma cópia privada do arquivo da fila e preserve junto seus marcadores `.owner` e `.destination`, se existirem. Só rode `ai-usage run --adopt-legacy-queue` se tiver confirmado o servidor e o token de dispositivo originais: o comando vincula a fila e tenta enviá-la. Com a configuração original salva, use apenas essa flag. Em scripts, informe `--api`, `--token-file` e `--spool` originais junto das flags de coleta. Se não souber qual era o vínculo, preserve a fila antiga e use outro arquivo para novas observações.
+
+Se a atualização automática estiver habilitada, o agente faz uma única tentativa por execução contínua, com prazo de 30 segundos, antes da primeira coleta. Uma fila legada sem vínculo detectada na partida impede essa tentativa. As últimas 100 observações rejeitadas ficam disponíveis para diagnóstico fora do limite de envio.
 
 ```sh
 go run ./cmd/agent run

@@ -57,6 +57,32 @@ func TestUpdateFailureStillSends(t *testing.T) {
 	}
 }
 
+func TestConfiguredLoopChecksForUpdatesOnlyOnce(t *testing.T) {
+	updates := 0
+	previous := applyUpdate
+	applyUpdate = func(ctx context.Context, _ agent.UpdateOptions) error {
+		updates++
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 30*time.Second {
+			t.Fatal("update should have a deadline of at most 30 seconds")
+		}
+		return errors.New("release lookup failed")
+	}
+	t.Cleanup(func() { applyUpdate = previous })
+	sends := 0
+	ctx := context.Background()
+	pass := passWithUpdate(ctx, agent.File{AutoUpdate: true}, func(context.Context) (agent.Result, error) {
+		sends++
+		return agent.Result{}, nil
+	})
+	code := runPasses(ctx, time.Hour, time.Second, pass, func(context.Context, time.Duration) bool {
+		return sends < 2
+	})
+	if code != 0 || sends != 2 || updates != 1 {
+		t.Fatalf("exit code = %d, sends = %d, updates = %d; want 0, 2, 1", code, sends, updates)
+	}
+}
+
 func TestUpdateSignalSkipsTheSend(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	previous := applyUpdate

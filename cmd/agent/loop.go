@@ -41,8 +41,10 @@ func runConfigured(ctx context.Context, file agent.File) int {
 }
 
 func passWithUpdate(signalCtx context.Context, file agent.File, send func(context.Context) (agent.Result, error)) func(context.Context) (agent.Result, error) {
+	checkUpdate := file.AutoUpdate
 	return func(sendCtx context.Context) (agent.Result, error) {
-		if file.AutoUpdate {
+		if checkUpdate {
+			checkUpdate = false
 			updateCtx, cancel := context.WithTimeout(signalCtx, 30*time.Second)
 			err := applyUpdate(updateCtx, agent.UpdateOptions{CurrentVersion: agent.Version})
 			cancel()

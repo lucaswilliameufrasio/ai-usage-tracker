@@ -1,13 +1,43 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"ai-usage-tracker/internal/agent"
 )
+
+func TestConfiguredRunRefusesLegacyQueueBeforeUpdateOrCollection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spool.json")
+	legacy := []byte(`[{"kind":"sample","body":{"provider":"codex"}}]`)
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := applyUpdate
+	applyUpdate = func(context.Context, agent.UpdateOptions) error {
+		t.Fatal("checked for updates before refusing the legacy queue")
+		return nil
+	}
+	t.Cleanup(func() { applyUpdate = previous })
+
+	// The missing token file would cause a different exit if collection started.
+	code := runConfigured(context.Background(), agent.File{Spool: path, AutoUpdate: true})
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, legacy) {
+		t.Fatalf("legacy queue changed: %v", err)
+	}
+	if _, err := os.Stat(path + ".owner"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy queue ownership changed: %v", err)
+	}
+}
 
 func TestUpdateFailureStillSends(t *testing.T) {
 	previous := applyUpdate

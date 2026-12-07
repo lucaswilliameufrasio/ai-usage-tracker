@@ -85,7 +85,7 @@ func TestRenderUnitQuotesThePathAndKeepsTheToolFolders(t *testing.T) {
 	}
 	for _, want := range []string{
 		`ExecStart="/opt/ai usage/ai-usage" run`,
-		`RestartPreventExitStatus=3`,
+		`RestartPreventExitStatus=2 3`,
 		`/home/ana/.nvm/bin`,
 	} {
 		if !strings.Contains(content, want) {

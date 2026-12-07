@@ -17,7 +17,7 @@ O agente hoje só roda com `go run` a partir do código. O repositório é públ
 
 ## Alternativas rejeitadas
 
-- cargo-dist: o formato de uso é o mesmo de acari e tailmux, mas este repositório é Go.
+- cargo-dist: o formato de uso é o mesmo de outros binários do ecossistema (por exemplo, acari), mas este repositório é Go.
 - Publicar também o servidor: a instalação do painel continua no próprio host.
 - Binário de Windows: o agente foi feito para Linux e macOS.
 - Instalar sem conferir o checksum.

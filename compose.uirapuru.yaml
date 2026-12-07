@@ -1,0 +1,37 @@
+# Produção via Uirapuru: só imagem, sem `ports:`. O gateway publica a rota na
+# porta 8787 do container. O container não fala HTTPS: termine TLS no gateway do
+# Uirapuru, num proxy à frente ou use a rede privada (Tailscale/WireGuard).
+#
+# Segredos (nunca no repositório):
+#   TRACKER_VAULT_KEY    chave do cofre local, 32 bytes em base64 (sem quebra de linha)
+#   TRACKER_SETUP_TOKEN  senha exigida pelo setup fora de loopback; use 32+ caracteres
+name: ai-usage
+
+services:
+  tracker:
+    image: ghcr.io/lucaswilliameufrasio/ai-usage-tracker:${TAG:-latest}
+    environment:
+      TRACKER_ADDR: 0.0.0.0:8787
+      TRACKER_DATA_DIR: /data
+      TRACKER_WEB_DIR: /app/web
+      TRACKER_VAULT_KEY: ${TRACKER_VAULT_KEY:?defina TRACKER_VAULT_KEY}
+      TRACKER_SETUP_TOKEN: ${TRACKER_SETUP_TOKEN:?defina TRACKER_SETUP_TOKEN}
+    volumes:
+      - ai-usage-data:/data
+    expose:
+      - "8787"
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
+    stop_grace_period: 15s
+
+volumes:
+  ai-usage-data:

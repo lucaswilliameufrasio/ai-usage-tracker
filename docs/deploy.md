@@ -1,0 +1,121 @@
+# Implantar o servidor
+
+O servidor (tracker) fica num host sempre ligado. O agente roda na máquina de
+cada pessoa e envia só percentuais, plano e horários (ADR 0016). Esta página cobre
+a imagem de container, o deploy direto numa VPS e o deploy pelo Uirapuru.
+
+## Requisitos
+
+- Docker com Compose no host, ou uma instalação do Uirapuru.
+- Um volume persistente para `/data`: guarda `tracker.db`, `data/vapid.json` (chaves
+  do Web Push) e `data/vault/` (cofre local).
+- TLS na frente ou rede privada (Tailscale/WireGuard). O servidor fala HTTP; o token
+  do dispositivo e o token do operador passam por esse canal.
+- Dois segredos, nunca no repositório:
+
+```sh
+# chave do cofre local: 32 bytes em base64, uma linha
+openssl rand -base64 32
+
+# senha exigida pelo setup fora de loopback: 32+ caracteres
+openssl rand -hex 24
+```
+
+Sem `TRACKER_VAULT_KEY`, o cofre próprio fica fechado e nenhum login é gravado.
+Sem `TRACKER_SETUP_TOKEN`, o setup fica desligado fora de loopback.
+
+## Publicar a imagem
+
+A imagem é publicada em `ghcr.io/lucaswilliameufrasio/ai-usage-tracker`. O workflow
+`Image` constrói `linux/amd64` e `linux/arm64` quando uma tag `vX.Y.Z` é enviada;
+o acionamento manual publica a tag `dev`.
+
+Para publicar da sua máquina, sem CI:
+
+```sh
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -t ghcr.io/lucaswilliameufrasio/ai-usage-tracker:dev --push .
+```
+
+## Opção A: deploy direto na VPS
+
+Na VPS, na pasta deste repositório:
+
+```sh
+export TRACKER_VAULT_KEY='...'
+export TRACKER_SETUP_TOKEN='...'
+docker compose -f compose.vps.yaml up -d
+curl -fsS http://127.0.0.1:8787/healthz
+```
+
+O container roda como `10001:10001`, com raiz somente leitura e o volume em `/data`.
+Um volume nomeado novo herda o dono da imagem. Se você trocar por bind mount,
+ajuste o dono antes: `sudo chown -R 10001:10001 /caminho/do/dados`.
+
+Deixe TLS na frente (Caddy, nginx) ou publique só na rede privada. Para usar outra
+porta no host, defina `TRACKER_PORT`.
+
+## Opção B: deploy pelo Uirapuru
+
+1. Grave `TRACKER_VAULT_KEY` e `TRACKER_SETUP_TOKEN` no cofre do hub (projeto →
+   Variáveis). O manifesto os declara como `secure`.
+2. Edite `uirapuru.toml`: troque o target (`cluster`/`gateway`), o `host` da rota e,
+   se quiser, o nome do serviço. O arquivo usa `usage.example.com` como exemplo.
+3. Envie o commit para a branch padrão; o hub aplica o manifesto. A rota do gateway
+   encaminha para a porta `8787` do container, sem `ports:` no host.
+
+`TAG` aceita `latest` para teste. Em produção, trave a versão (`v0.1.0`).
+
+## Primeiro acesso
+
+O setup fora de loopback exige o cabeçalho `X-Setup-Token`; a tela do PWA ainda não
+pede esse valor. Crie a instalação pelo terminal:
+
+```sh
+curl -sS -X POST -H "X-Setup-Token: $TRACKER_SETUP_TOKEN" \
+  https://seu-host/v1/setup
+```
+
+A resposta traz `operator_token`, mostrado uma única vez. Abra o PWA, cole esse
+token em **Token do operador** e guarde-o. Quem perder o token e o navegador perde
+o acesso por essa API.
+
+## Apontar o agente
+
+Na máquina da pessoa:
+
+```sh
+ai-usage setup
+```
+
+Informe o endereço do servidor (`https://seu-host` ou o IP da rede privada), gere um
+código em **Dispositivos** e cole no assistente. O token do dispositivo fica em
+`~/.config/ai-usage-tracker/device.token`. Trocar de servidor exige código novo e
+cria uma fila nova; a fila anterior não é apagada.
+
+## Backup, restauração e migração
+
+O backup é um snapshot consistente do SQLite. Preserve junto o volume, a chave
+`TRACKER_VAULT_KEY` (fora do volume) e o token do operador.
+
+```sh
+docker compose -f compose.vps.yaml exec tracker \
+  /usr/local/bin/tracker backup --data /data --out /data/backup.db
+docker compose -f compose.vps.yaml cp tracker:/data/backup.db ./backup.db
+```
+
+A restauração só grava num diretório que ainda não tem `tracker.db`:
+
+```sh
+docker compose -f compose.vps.yaml exec tracker \
+  /usr/local/bin/tracker restore --snapshot /data/backup.db --dest /data/restored
+```
+
+Para migrar o `data/` de uma instalação local, pare o container e copie
+`tracker.db`, `vapid.json` e `vault/` para o volume, mantendo a mesma
+`TRACKER_VAULT_KEY`. Sem a chave, os logins gravados não abrem.
+
+## Atualizar
+
+Troque `TAG` (compose) ou a versão do manifesto e suba de novo. O processo recebe
+`SIGTERM`, espera até 15 s e fecha o SQLite antes de sair.

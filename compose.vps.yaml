@@ -1,0 +1,37 @@
+# Deploy direto numa VPS, sem Uirapuru. Publica a porta 8787; coloque um proxy
+# com TLS (Caddy, nginx) ou use a rede privada (Tailscale/WireGuard) na frente.
+# O mesmo arquivo serve para o `docker compose` da VPS; o volume guarda SQLite,
+# as chaves do Web Push e o cofre local.
+#
+# Uso, na VPS, na pasta deste arquivo:
+#   TRACKER_VAULT_KEY=... TRACKER_SETUP_TOKEN=... docker compose -f compose.vps.yaml up -d
+name: ai-usage
+
+services:
+  tracker:
+    image: ghcr.io/lucaswilliameufrasio/ai-usage-tracker:${TAG:-latest}
+    environment:
+      TRACKER_ADDR: 0.0.0.0:8787
+      TRACKER_DATA_DIR: /data
+      TRACKER_WEB_DIR: /app/web
+      TRACKER_VAULT_KEY: ${TRACKER_VAULT_KEY:?defina TRACKER_VAULT_KEY}
+      TRACKER_SETUP_TOKEN: ${TRACKER_SETUP_TOKEN:?defina TRACKER_SETUP_TOKEN}
+    volumes:
+      - ai-usage-data:/data
+    ports:
+      - "${TRACKER_PORT:-8787}:8787"
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
+    stop_grace_period: 15s
+
+volumes:
+  ai-usage-data:

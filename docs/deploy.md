@@ -28,7 +28,8 @@ Sem `TRACKER_SETUP_TOKEN`, o setup fica desligado fora de loopback.
 
 A imagem é publicada em `ghcr.io/lucaswilliameufrasio/ai-usage-tracker`. O workflow
 `Image` constrói `linux/amd64` e `linux/arm64` quando uma tag `vX.Y.Z` é enviada;
-o acionamento manual publica a tag `dev`.
+o acionamento manual publica a tag `dev`. Uma versão publicada só atualiza
+sua própria tag. Use a tag explícita no deploy.
 
 Para publicar da sua máquina, sem CI:
 
@@ -44,22 +45,14 @@ Na VPS, na pasta deste repositório:
 ```sh
 export TRACKER_VAULT_KEY='...'
 export TRACKER_SETUP_TOKEN='...'
+export TAG='vX.Y.Z'  # substitua por uma versão com imagem publicada
 docker compose -f compose.vps.yaml up -d
 curl -fsS http://127.0.0.1:8787/healthz
 ```
 
-A porta é publicada só em **loopback** (`127.0.0.1:8787`) por padrão. O proxy TLS
-roda no mesmo host e encaminha para ela; o container fala HTTP e não deve ficar
-exposto na rede. Para acessar por uma rede privada (Tailscale/WireGuard), informe
-o endereço explicitamente:
-
-```sh
-TRACKER_BIND_IP='<IP privado da VPS>' docker compose -f compose.vps.yaml up -d
-```
-
-Não use `TRACKER_BIND_IP=0.0.0.0`: o Docker publica a porta direto nas interfaces e
-o firewall do host não a fecha (é preciso regra em `DOCKER-USER`). O container roda
-como `10001:10001`, com raiz somente leitura e o volume em `/data`.
+A porta é publicada só em **loopback** (`127.0.0.1:8787`). Para acesso remoto,
+use um proxy TLS no mesmo host ou um túnel que encaminhe ao loopback. O container
+roda como `10001:10001`, com raiz somente leitura e o volume em `/data`.
 Um volume nomeado novo herda o dono da imagem. Se você trocar por bind mount,
 ajuste o dono antes: `sudo chown -R 10001:10001 /caminho/do/dados`.
 
@@ -75,7 +68,8 @@ porta no host, defina `TRACKER_PORT`.
 3. Envie o commit para a branch padrão; o hub aplica o manifesto. A rota do gateway
    encaminha para a porta `8787` do container, sem `ports:` no host.
 
-`TAG` aceita `latest` para teste. Em produção, trave a versão (`v0.1.0`).
+Substitua `vX.Y.Z` no manifesto pela versão publicada que deseja instalar.
+Use `dev` somente em teste.
 
 ## Primeiro acesso
 

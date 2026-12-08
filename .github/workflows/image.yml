@@ -93,6 +93,3 @@ jobs:
             --tag "$image:${{ env.VERSION }}" \
             "$image:${{ env.VERSION }}-amd64" \
             "$image:${{ env.VERSION }}-arm64"
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            docker buildx imagetools create --tag "$image:latest" "$image:${{ env.VERSION }}"
-          fi

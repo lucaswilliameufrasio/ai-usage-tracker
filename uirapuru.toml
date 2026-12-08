@@ -32,7 +32,7 @@ replicas = 1
   edge = "required"
 
   [service.env]
-  # Trave uma versão (v0.1.0) em produção; `latest` só para teste.
-  TAG = { kind = "plain", value = "latest" }
+  # Substitua pela tag da versão publicada antes de aplicar este exemplo.
+  TAG = { kind = "plain", value = "vX.Y.Z" }
   TRACKER_VAULT_KEY = { kind = "secure" }
   TRACKER_SETUP_TOKEN = { kind = "secure" }

@@ -240,11 +240,6 @@ func readCodex(dir string, now time.Time) (*contract.Sample, *contract.SourceRep
 	sawResetUnknown := false
 	codexSnapshots.keep(paths)
 	for order, path := range paths {
-		// The list is newest first; a file last written before the best
-		// observation cannot hold a later one.
-		if best != nil && best.hasTime && !path.mod.After(best.at) {
-			break
-		}
 		info, err := os.Stat(path.path)
 		if err != nil || info.Size() > maxRolloutBytes {
 			continue

@@ -122,8 +122,10 @@ docker compose -f compose.vps.yaml exec tracker \
   /usr/local/bin/tracker restore --snapshot /data/backup.db --dest /data/restored
 ```
 
-Para migrar o `data/` de uma instalação local, pare o container e copie
-`tracker.db`, `vapid.json` e `vault/` para o volume, mantendo a mesma
+Para migrar uma instalação local, pare o servidor de origem e o container de
+destino. Na origem, gere um snapshot com `tracker backup --data data --out tracker-snapshot.db`
+e restaure-o em um diretório de dados vazio no destino. Copie também
+`vapid.json` e `vault/` da origem parada e mantenha a mesma
 `TRACKER_VAULT_KEY`. Sem a chave, os logins gravados não abrem.
 
 ## Atualizar

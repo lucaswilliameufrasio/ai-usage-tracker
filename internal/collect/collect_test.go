@@ -195,8 +195,7 @@ func TestCodexTailNullFallsBack(t *testing.T) {
 	assertCodexObserved(t, dir, "2026-10-01T10:00:00Z")
 }
 
-// Once the newest observation is known, an older file cannot improve it.
-func TestCodexStopsAtTheNewestObservation(t *testing.T) {
+func TestCodexChoosesNewestObservationRegardlessOfFileModificationTime(t *testing.T) {
 	dir := t.TempDir()
 	newer := filepath.Join(dir, "rollout-newer.jsonl")
 	older := filepath.Join(dir, "rollout-older.jsonl")
@@ -214,7 +213,7 @@ func TestCodexStopsAtTheNewestObservation(t *testing.T) {
 	if err := os.Chtimes(older, oldTime, oldTime); err != nil {
 		t.Fatal(err)
 	}
-	assertCodexObserved(t, dir, "2026-10-29T10:00:00Z")
+	assertCodexObserved(t, dir, "2026-10-30T10:00:00Z")
 }
 
 // An unchanged rollout is not read again: the cached snapshot answers the next

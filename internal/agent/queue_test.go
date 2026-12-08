@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"ai-usage-tracker/internal/spool"
 )
@@ -69,5 +71,52 @@ func TestRejectedItemsDoNotUseSendCapacity(t *testing.T) {
 	kept, err := spool.Load(path)
 	if err != nil || len(kept) != len(items) {
 		t.Fatalf("histórico de rejeições: %d %v", len(kept), err)
+	}
+}
+
+// Com o servidor fora do ar e a fila cheia, a amostra recente vale mais que a
+// antiga: o lote novo entra e a pendência mais velha sai.
+func TestFullQueueKeepsTheNewestWhenTheSendFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.json")
+	items := make([]spool.Item, spool.MaxItems)
+	for i := range items {
+		items[i] = spool.Item{Kind: spool.KindSample, State: spool.StatePending, Body: json.RawMessage(fmt.Sprintf(`{"sample_id":"old-%d","provider":"claude"}`, i))}
+	}
+	if err := spool.Save(path, items); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := spool.Bind(path, "http://127.0.0.1:1", "token", true); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		API:        "http://127.0.0.1:1",
+		Token:      "token",
+		SpoolPath:  path,
+		ClaudeFile: filepath.Join(t.TempDir(), "absent"),
+		Client:     &http.Client{Timeout: 300 * time.Millisecond},
+	}
+	result, err := Run(context.Background(), cfg)
+	if err == nil {
+		t.Fatal("o envio deveria falhar")
+	}
+	if result.Dropped != 1 || result.NotQueued != 0 {
+		t.Fatalf("dropped %d not queued %d", result.Dropped, result.NotQueued)
+	}
+	left, err := spool.Load(path)
+	if err != nil || len(left) != spool.MaxItems {
+		t.Fatalf("fila %d %v", len(left), err)
+	}
+	seen := map[string]bool{}
+	for _, item := range left {
+		seen[spool.Identity(item)] = true
+	}
+	if seen["old-0"] {
+		t.Fatal("a pendência mais antiga ficou na fila")
+	}
+	if !seen["old-1"] {
+		t.Fatal("mais de uma pendência antiga foi descartada")
+	}
+	if left[len(left)-1].Kind != spool.KindReport {
+		t.Fatal("a observação nova não foi enfileirada")
 	}
 }

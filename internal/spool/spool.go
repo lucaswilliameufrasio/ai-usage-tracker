@@ -112,6 +112,54 @@ func Merge(path string, incoming []Item) ([]Item, error) {
 	return items, nil
 }
 
+// MergeNewest keeps the newest observations when the queue reached its limit:
+// the oldest pending items give way to the incoming batch. Rejected items stay
+// outside the active limit, and blocked items are only dropped when no pending
+// item is left.
+func MergeNewest(path string, incoming []Item) ([]Item, int, error) {
+	items, err := Load(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	seen := map[string]struct{}{}
+	active := 0
+	for _, item := range items {
+		seen[Identity(item)] = struct{}{}
+		if item.State != StateRejected {
+			active++
+		}
+	}
+	dropped := 0
+	for _, item := range incoming {
+		id := Identity(item)
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		if active >= MaxItems {
+			index := -1
+			for i, current := range items {
+				if current.State == StatePending {
+					index = i
+					break
+				}
+			}
+			if index < 0 {
+				return nil, dropped, ErrFull
+			}
+			items = append(items[:index], items[index+1:]...)
+			active--
+			dropped++
+		}
+		items = append(items, item)
+		active++
+		seen[id] = struct{}{}
+	}
+	if err := Save(path, items); err != nil {
+		return nil, dropped, err
+	}
+	return items, dropped, nil
+}
+
 // Keep a bounded history of terminal rejections, outside the active limit.
 func TrimRejected(items []Item) []Item {
 	rejected := 0

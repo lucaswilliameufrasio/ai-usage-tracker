@@ -46,7 +46,7 @@ func TestUpdateFailureStillSends(t *testing.T) {
 	}
 	t.Cleanup(func() { applyUpdate = previous })
 	sent := false
-	code := runPasses(context.Background(), time.Hour, time.Second, passWithUpdate(context.Background(), agent.File{AutoUpdate: true}, func(context.Context) (agent.Result, error) {
+	code := runPasses(context.Background(), time.Hour, time.Second, passWithUpdate(context.Background(), agent.File{AutoUpdate: true}, time.Now, func(context.Context) (agent.Result, error) {
 		sent = true
 		return agent.Result{Accepted: 1}, nil
 	}), func(context.Context, time.Duration) bool {
@@ -57,7 +57,7 @@ func TestUpdateFailureStillSends(t *testing.T) {
 	}
 }
 
-func TestConfiguredLoopChecksForUpdatesOnlyOnce(t *testing.T) {
+func TestConfiguredLoopRetriesAndChecksForUpdatesPeriodically(t *testing.T) {
 	updates := 0
 	previous := applyUpdate
 	applyUpdate = func(ctx context.Context, _ agent.UpdateOptions) error {
@@ -66,20 +66,37 @@ func TestConfiguredLoopChecksForUpdatesOnlyOnce(t *testing.T) {
 		if !ok || time.Until(deadline) > 30*time.Second {
 			t.Fatal("update should have a deadline of at most 30 seconds")
 		}
-		return errors.New("release lookup failed")
+		if updates == 1 {
+			return errors.New("release lookup failed")
+		}
+		return nil
 	}
 	t.Cleanup(func() { applyUpdate = previous })
 	sends := 0
 	ctx := context.Background()
-	pass := passWithUpdate(ctx, agent.File{AutoUpdate: true}, func(context.Context) (agent.Result, error) {
+	start := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	now := start
+	pass := passWithUpdate(ctx, agent.File{AutoUpdate: true}, func() time.Time { return now }, func(context.Context) (agent.Result, error) {
 		sends++
 		return agent.Result{}, nil
 	})
-	code := runPasses(ctx, time.Hour, time.Second, pass, func(context.Context, time.Duration) bool {
-		return sends < 2
-	})
-	if code != 0 || sends != 2 || updates != 1 {
-		t.Fatalf("exit code = %d, sends = %d, updates = %d; want 0, 2, 1", code, sends, updates)
+	for i, step := range []struct {
+		elapsed time.Duration
+		updates int
+	}{
+		{0, 1},
+		{5 * time.Minute, 1},
+		{30 * time.Minute, 2},
+		{time.Hour, 2},
+		{6*time.Hour + 30*time.Minute, 3},
+	} {
+		now = start.Add(step.elapsed)
+		if _, err := pass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if sends != i+1 || updates != step.updates {
+			t.Fatalf("at %s: sends = %d, updates = %d; want %d, %d", step.elapsed, sends, updates, i+1, step.updates)
+		}
 	}
 }
 
@@ -93,7 +110,7 @@ func TestUpdateSignalSkipsTheSend(t *testing.T) {
 	}
 	t.Cleanup(func() { applyUpdate = previous })
 	sent := false
-	code := runPasses(ctx, time.Hour, time.Second, passWithUpdate(ctx, agent.File{AutoUpdate: true}, func(context.Context) (agent.Result, error) {
+	code := runPasses(ctx, time.Hour, time.Second, passWithUpdate(ctx, agent.File{AutoUpdate: true}, time.Now, func(context.Context) (agent.Result, error) {
 		sent = true
 		return agent.Result{}, nil
 	}), func(context.Context, time.Duration) bool {
@@ -112,7 +129,7 @@ func TestDisabledUpdateDoesNotRun(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { applyUpdate = previous })
-	code := runPasses(context.Background(), time.Hour, time.Second, passWithUpdate(context.Background(), agent.File{}, func(context.Context) (agent.Result, error) {
+	code := runPasses(context.Background(), time.Hour, time.Second, passWithUpdate(context.Background(), agent.File{}, time.Now, func(context.Context) (agent.Result, error) {
 		return agent.Result{Accepted: 1}, nil
 	}), func(context.Context, time.Duration) bool {
 		return false

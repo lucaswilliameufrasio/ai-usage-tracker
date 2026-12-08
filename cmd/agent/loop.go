@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	repeatEvery = 5 * time.Minute
-	passBudget  = 40 * time.Second
+	repeatEvery      = 5 * time.Minute
+	passBudget       = 40 * time.Second
+	updateInterval   = 6 * time.Hour
+	updateRetryDelay = 30 * time.Minute
 )
 
 var errToken = errors.New("token unreadable")
@@ -35,16 +37,15 @@ func runConfigured(ctx context.Context, file agent.File) int {
 		return report(agent.Result{}, spool.ErrUnowned)
 	}
 	fmt.Fprintln(os.Stderr, "the agent repeats every 5 minutes; Ctrl+C waits for the current send and keeps the queue")
-	return runPasses(ctx, repeatEvery, passBudget, passWithUpdate(ctx, file, func(sendCtx context.Context) (agent.Result, error) {
+	return runPasses(ctx, repeatEvery, passBudget, passWithUpdate(ctx, file, time.Now, func(sendCtx context.Context) (agent.Result, error) {
 		return runFile(sendCtx, file, false)
 	}), waitInterruptible)
 }
 
-func passWithUpdate(signalCtx context.Context, file agent.File, send func(context.Context) (agent.Result, error)) func(context.Context) (agent.Result, error) {
-	checkUpdate := file.AutoUpdate
+func passWithUpdate(signalCtx context.Context, file agent.File, now func() time.Time, send func(context.Context) (agent.Result, error)) func(context.Context) (agent.Result, error) {
+	var nextUpdate time.Time
 	return func(sendCtx context.Context) (agent.Result, error) {
-		if checkUpdate {
-			checkUpdate = false
+		if file.AutoUpdate && !now().Before(nextUpdate) {
 			updateCtx, cancel := context.WithTimeout(signalCtx, 30*time.Second)
 			err := applyUpdate(updateCtx, agent.UpdateOptions{CurrentVersion: agent.Version})
 			cancel()
@@ -53,6 +54,9 @@ func passWithUpdate(signalCtx context.Context, file agent.File, send func(contex
 			}
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "update skipped; the send continues")
+				nextUpdate = now().Add(updateRetryDelay)
+			} else {
+				nextUpdate = now().Add(updateInterval)
 			}
 		}
 		return send(sendCtx)

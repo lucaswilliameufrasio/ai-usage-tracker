@@ -12,7 +12,7 @@ O ADR 0018 instala uma versão e, na primeira redação, deixava a atualização
 ## Decisão
 
 - O padrão é desligado. O setup pergunta; Enter mantém desligado. A escolha fica em `auto_update` na configuração local.
-- Com a opção ligada, cada passagem do loop, antes do envio, consulta a release estável. Se a tag for maior que a versão embutida no binário, baixa o pacote da mesma release, confere o SHA256 e substitui o executável. O processo então reinicia com os mesmos argumentos.
+- Com a opção ligada, o agente consulta a release estável antes do primeiro envio e volta a consultar após seis horas. Se a tentativa falhar, espera pelo menos 30 minutos para tentar de novo. Cada tentativa tem prazo de 30 segundos. Se a tag for maior que a versão embutida no binário, baixa o pacote da mesma release, confere o SHA256 e substitui o executável. O processo então reinicia com os mesmos argumentos.
 - A versão `dev`, que é a de `go run`, não consulta a rede.
 - O checksum protege contra arquivo corrompido. Não protege contra uma release alterada por quem publica.
 - O teste usa um servidor local. Não chama o GitHub.

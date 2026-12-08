@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"ai-usage-tracker/internal/contract"
@@ -236,17 +237,24 @@ func readCodex(dir string, now time.Time) (*contract.Sample, *contract.SourceRep
 	readable := 0
 	sawNullOnly := false
 	sawResetUnknown := false
+	codexSnapshots.keep(paths)
 	for order, path := range paths {
-		info, err := os.Stat(path)
+		info, err := os.Stat(path.path)
 		if err != nil || info.Size() > maxRolloutBytes {
 			continue
 		}
-		file, err := os.Open(path)
-		if err != nil {
-			continue
+		snapshot, status, cached := codexSnapshots.load(path.path, info, now)
+		if !cached {
+			file, err := os.Open(path.path)
+			if err != nil {
+				continue
+			}
+			snapshot, status = lastCodexSnapshot(file)
+			_ = file.Close()
+			if status != "error" {
+				codexSnapshots.store(path.path, info, now, snapshot, status)
+			}
 		}
-		snapshot, status := lastCodexSnapshot(file)
-		_ = file.Close()
 		if status == "error" {
 			continue
 		}
@@ -301,6 +309,55 @@ type codexSnapshot struct {
 	windows []contract.Window
 }
 
+// Recheck periodically even when an in-place rewrite preserves size and mtime.
+const codexCacheTTL = 30 * time.Minute
+
+type codexCacheEntry struct {
+	info     fs.FileInfo
+	cachedAt time.Time
+	snap     codexSnapshot
+	status   string
+}
+
+type codexSnapshotCache struct {
+	mu      sync.Mutex
+	entries map[string]codexCacheEntry
+}
+
+var codexSnapshots = codexSnapshotCache{entries: map[string]codexCacheEntry{}}
+
+func (c *codexSnapshotCache) load(path string, info fs.FileInfo, now time.Time) (codexSnapshot, string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[path]
+	if !ok || !os.SameFile(entry.info, info) || entry.info.Size() != info.Size() ||
+		!entry.info.ModTime().Equal(info.ModTime()) || now.Before(entry.cachedAt) ||
+		!now.Before(entry.cachedAt.Add(codexCacheTTL)) {
+		return codexSnapshot{}, "", false
+	}
+	return entry.snap, entry.status, true
+}
+
+func (c *codexSnapshotCache) store(path string, info fs.FileInfo, now time.Time, snapshot codexSnapshot, status string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[path] = codexCacheEntry{info: info, cachedAt: now, snap: snapshot, status: status}
+}
+
+func (c *codexSnapshotCache) keep(paths []rolloutFile) {
+	current := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		current[path.path] = struct{}{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for path := range c.entries {
+		if _, ok := current[path]; !ok {
+			delete(c.entries, path)
+		}
+	}
+}
+
 func lastCodexSnapshot(reader io.Reader) (codexSnapshot, string) {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64*1024), 2<<20)
@@ -346,11 +403,11 @@ func lastCodexSnapshot(reader io.Reader) (codexSnapshot, string) {
 		}
 		last = &snap
 	}
-	if last != nil {
-		return *last, "ok"
-	}
 	if scanner.Err() != nil {
 		return codexSnapshot{}, "error"
+	}
+	if last != nil {
+		return *last, "ok"
 	}
 	if sawReset {
 		return codexSnapshot{}, "reset"
@@ -446,7 +503,12 @@ func windowName(minutes int64) string {
 	return fmt.Sprintf("minutes_%d", minutes)
 }
 
-func rolloutFiles(dir string) ([]string, error) {
+type rolloutFile struct {
+	path string
+	mod  time.Time
+}
+
+func rolloutFiles(dir string) ([]rolloutFile, error) {
 	info, err := os.Stat(dir)
 	if err != nil {
 		return nil, err
@@ -454,11 +516,7 @@ func rolloutFiles(dir string) ([]string, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("rollouts directory unreadable")
 	}
-	type fileInfo struct {
-		path string
-		mod  time.Time
-	}
-	var files []fileInfo
+	var files []rolloutFile
 	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if entry != nil && entry.IsDir() {
@@ -477,7 +535,7 @@ func rolloutFiles(dir string) ([]string, error) {
 		if err != nil {
 			return nil
 		}
-		files = append(files, fileInfo{path: path, mod: info.ModTime()})
+		files = append(files, rolloutFile{path: path, mod: info.ModTime()})
 		return nil
 	})
 	if err != nil {
@@ -489,11 +547,7 @@ func rolloutFiles(dir string) ([]string, error) {
 	if len(files) > 20 {
 		files = files[:20]
 	}
-	paths := make([]string, 0, len(files))
-	for _, file := range files {
-		paths = append(paths, file.path)
-	}
-	return paths, nil
+	return files, nil
 }
 
 type codexCandidate struct {

@@ -1,0 +1,38 @@
+# ai-usage no Uirapuru. Este manifesto é genérico: copie e troque o target
+# (cluster/gateway), o host da rota e o nome do serviço pelo da instalação.
+# O hub aplica este arquivo na branch padrão; em pull request ele só planeja.
+#
+# Antes de aplicar, publique a imagem (tag vX.Y.Z) e grave os segredos no cofre
+# do hub (projeto -> Variáveis):
+#   TRACKER_VAULT_KEY   32 bytes em base64 da chave do cofre local
+#   TRACKER_SETUP_TOKEN 32+ caracteres para o setup fora de loopback
+version = 1
+
+[target.forge]
+cluster = "khazgoroth"
+gateway = "khazgoroth-edge"
+
+[[service]]
+name = "ai-usage"
+compose = "compose.uirapuru.yaml"
+environment = "production"
+replicas = 1
+
+  [[service.trigger]]
+  kind = "manual"
+
+  [[service.trigger]]
+  kind = "image"
+  pattern = "ghcr.io/lucaswilliameufrasio/ai-usage-tracker:*"
+
+  [[service.route]]
+  host = "usage.example.com"
+  path_prefix = "/"
+  port = 8787
+  edge = "required"
+
+  [service.env]
+  # Trave uma versão (v0.1.0) em produção; `latest` só para teste.
+  TAG = { kind = "plain", value = "latest" }
+  TRACKER_VAULT_KEY = { kind = "secure" }
+  TRACKER_SETUP_TOKEN = { kind = "secure" }

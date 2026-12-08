@@ -159,7 +159,7 @@ func renderUnit(exe string, path string) string {
 		"Environment=" + unitQuote("PATH="+path, false),
 		"Restart=on-failure",
 		"RestartSec=60",
-		"RestartPreventExitStatus=3",
+		"RestartPreventExitStatus=2 3",
 		"",
 		"[Install]",
 		"WantedBy=default.target",

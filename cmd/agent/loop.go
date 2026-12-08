@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	repeatEvery = 5 * time.Minute
-	passBudget  = 40 * time.Second
+	repeatEvery      = 5 * time.Minute
+	passBudget       = 40 * time.Second
+	updateInterval   = 6 * time.Hour
+	updateRetryDelay = 30 * time.Minute
 )
 
 var errToken = errors.New("token unreadable")
@@ -25,33 +27,51 @@ var applyUpdate = agent.ApplyUpdate
 func executeLoop(file agent.File) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	fmt.Fprintln(os.Stderr, "the agent repeats every 5 minutes; Ctrl+C waits for the current send and keeps the queue")
-	os.Exit(runPasses(ctx, repeatEvery, passBudget, passWithUpdate(ctx, file, func(sendCtx context.Context) (agent.Result, error) {
-		return runFile(sendCtx, file, false)
-	}), waitInterruptible))
+	os.Exit(runConfigured(ctx, file))
 }
 
-func passWithUpdate(signalCtx context.Context, file agent.File, send func(context.Context) (agent.Result, error)) func(context.Context) (agent.Result, error) {
-	return func(sendCtx context.Context) (agent.Result, error) {
-		if file.AutoUpdate {
+func runConfigured(ctx context.Context, file agent.File) int {
+	// A known legacy queue needs operator confirmation before any work starts.
+	// Run still checks ownership when binding the queue for each send.
+	if unknown, err := spool.NeedsLegacyOwner(file.Spool, file.API); err == nil && unknown {
+		return report(agent.Result{}, spool.ErrUnowned)
+	}
+	fmt.Fprintln(os.Stderr, "the agent repeats every 5 minutes; Ctrl+C waits for the current send and keeps the queue")
+	return runPasses(ctx, repeatEvery, passBudget, checkUpdates(ctx, file, time.Now), func(sendCtx context.Context) (agent.Result, error) {
+		return runFile(sendCtx, file, false)
+	}, waitInterruptible)
+}
+
+func checkUpdates(signalCtx context.Context, file agent.File, now func() time.Time) func() {
+	var nextUpdate time.Time
+	return func() {
+		if file.AutoUpdate && !now().Before(nextUpdate) {
 			updateCtx, cancel := context.WithTimeout(signalCtx, 30*time.Second)
 			err := applyUpdate(updateCtx, agent.UpdateOptions{CurrentVersion: agent.Version})
 			cancel()
 			if signalCtx.Err() != nil {
-				return agent.Result{}, nil
+				return
 			}
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "update skipped; the send continues")
+				nextUpdate = now().Add(updateRetryDelay)
+			} else {
+				nextUpdate = now().Add(updateInterval)
 			}
 		}
-		return send(sendCtx)
 	}
 }
 
-func runPasses(ctx context.Context, interval time.Duration, budget time.Duration, pass func(context.Context) (agent.Result, error), wait func(context.Context, time.Duration) bool) int {
+func runPasses(ctx context.Context, interval time.Duration, budget time.Duration, beforePass func(), pass func(context.Context) (agent.Result, error), wait func(context.Context, time.Duration) bool) int {
 	for {
 		if ctx.Err() != nil {
 			return 0
+		}
+		if beforePass != nil {
+			beforePass()
+			if ctx.Err() != nil {
+				return 0
+			}
 		}
 		passCtx, cancel := context.WithTimeout(context.Background(), budget)
 		result, err := pass(passCtx)

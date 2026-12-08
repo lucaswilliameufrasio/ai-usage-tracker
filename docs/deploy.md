@@ -1,16 +1,17 @@
 # Implantar o servidor
 
 O servidor (tracker) fica num host sempre ligado. O agente roda na máquina de
-cada pessoa e envia só percentuais, plano e horários (ADR 0016). Esta página cobre
-a imagem de container, o deploy direto numa VPS e o deploy pelo Uirapuru.
+cada pessoa e envia só percentuais, plano e horários (ADR 0016). Esta página
+segue a ordem do deploy: publicar a imagem, escolher VPS direta ou Uirapuru,
+criar a instalação e apontar o agente.
 
-## Requisitos
+## Pré-requisitos
 
 - Docker com Compose no host, ou uma instalação do Uirapuru.
-- Um volume persistente para `/data`: guarda `/data/tracker.db`,
-  `/data/vapid.json` (chaves do Web Push) e `/data/vault/` (cofre local).
-- TLS na frente ou rede privada (Tailscale/WireGuard). O servidor fala HTTP; o token
-  do dispositivo e o token do operador passam por esse canal.
+- Um volume persistente para `/data`: guarda `tracker.db`, `vapid.json` (chaves do
+  Web Push) e `vault/` (cofre local).
+- TLS na frente ou rede privada (Tailscale/WireGuard). O servidor fala HTTP; o
+  token do dispositivo e o token do operador passam por esse canal.
 - Dois segredos, nunca no repositório:
 
 ```sh
@@ -24,124 +25,135 @@ openssl rand -hex 24
 Sem `TRACKER_VAULT_KEY`, o cofre próprio fica fechado e nenhum login é gravado.
 Sem `TRACKER_SETUP_TOKEN`, o setup fica desligado fora de loopback.
 
-## Publicar a imagem
+## 1. Publicar a imagem
 
-A imagem é publicada em `ghcr.io/lucaswilliameufrasio/ai-usage-tracker`. O workflow
-`Image` constrói `linux/amd64` e `linux/arm64` quando uma tag `vX.Y.Z` é enviada;
-o acionamento manual publica a tag `dev`. Uma versão publicada só atualiza
-sua própria tag. Use a tag explícita no deploy.
+O workflow `Image` constrói `linux/amd64` e `linux/arm64` quando uma tag `vX.Y.Z`
+é enviada; o acionamento manual publica a tag `dev`. Cada versão atualiza apenas
+a própria tag — não existe `latest` automático, e o compose exige `TAG`.
 
-Para publicar da sua máquina, sem CI:
+```sh
+git tag v0.6.1 && git push origin v0.6.1
+```
+
+O mesmo push dispara o `Release`, que publica os binários do agente. Para
+publicar da sua máquina, sem CI:
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t ghcr.io/lucaswilliameufrasio/ai-usage-tracker:dev --push .
+  -t ghcr.io/lucaswilliameufrasio/ai-usage-tracker:v0.6.1 --push .
 ```
 
-## Opção A: deploy direto na VPS
+O pacote do GHCR nasce **privado**. Para o host puxar sem credencial, torne o
+pacote público nas configurações dele; senão autentique no host:
+
+```sh
+echo "$GHCR_TOKEN" | docker login ghcr.io -u lucaswilliameufrasio --password-stdin
+```
+
+## 2a. VPS direto
 
 Na VPS, na pasta deste repositório:
 
 ```sh
+export TAG=v0.6.1
 export TRACKER_VAULT_KEY='...'
 export TRACKER_SETUP_TOKEN='...'
-export TAG='vX.Y.Z'  # substitua por uma versão com imagem publicada
 docker compose -f compose.vps.yaml up -d
 curl -fsS http://127.0.0.1:8787/healthz
 ```
 
-A porta é publicada só em **loopback** (`127.0.0.1:8787`). Para acesso remoto,
-use um proxy TLS no mesmo host ou um túnel que encaminhe ao loopback. O container
-roda como `10001:10001`, com raiz somente leitura e o volume em `/data`.
-Um volume nomeado novo herda o dono da imagem. Se você trocar por bind mount,
-ajuste o dono antes: `sudo chown -R 10001:10001 /caminho/do/dados`.
+A porta é publicada só em **loopback** (`127.0.0.1:8787`). O container fala HTTP
+e não deve ficar exposto na rede; use um proxy TLS no mesmo host:
 
-Deixe TLS na frente (Caddy, nginx) ou publique só na rede privada. Para usar outra
-porta no host, defina `TRACKER_PORT`.
+```caddy
+usage.exemplo.com {
+    reverse_proxy 127.0.0.1:8787
+}
+```
 
-## Opção B: deploy pelo Uirapuru
+O container roda como `10001:10001`, com raiz somente leitura e o volume em
+`/data`. Um volume nomeado novo herda o dono da imagem; com bind mount, ajuste
+antes: `sudo chown -R 10001:10001 /caminho/do/dados`. Para outra porta no host,
+defina `TRACKER_PORT`.
+
+## 2b. Uirapuru no khazgoroth
+
+O `uirapuru.toml` já aponta para o target `forge` (cluster `khazgoroth`, gateway
+`khazgoroth-edge`), que é **arm64** — a imagem publicada em `linux/arm64` cobre
+esse host.
 
 1. Grave `TRACKER_VAULT_KEY` e `TRACKER_SETUP_TOKEN` no cofre do hub (projeto →
    Variáveis). O manifesto os declara como `secure`.
-2. Edite `uirapuru.toml`: troque o target (`cluster`/`gateway`), o `host` da rota e,
-   se quiser, o nome do serviço. O arquivo usa `usage.example.com` como exemplo.
-3. Envie o commit para a branch padrão; o hub aplica o manifesto. A rota do gateway
-   encaminha para a porta `8787` do container, sem `ports:` no host.
+2. No `uirapuru.toml`, ajuste o `host` da rota para o endereço que já aponta para
+   o gateway e troque `TAG` pelo valor publicado:
 
-Substitua `vX.Y.Z` no manifesto pela versão publicada que deseja instalar.
-Use `dev` somente em teste.
+```toml
+  [[service.route]]
+  host = "usage.seu-dominio.com"
+  path_prefix = "/"
+  port = 8787
+  edge = "required"
 
-## Primeiro acesso
+  [service.env]
+  TAG = { kind = "plain", value = "v0.6.1" }
+```
 
-O setup fora de loopback exige o cabeçalho `X-Setup-Token`; a tela do PWA ainda não
-pede esse valor. Crie a instalação pelo terminal:
+3. Envie o commit para a branch padrão. O hub aplica o manifesto e encaminha a
+   rota para a porta `8787` do container; não há `ports:` no host.
+
+O trigger `image` reage a novas tags `ghcr.io/lucaswilliameufrasio/ai-usage-tracker:*`
+quando você quiser republicar.
+
+## 3. Primeiro acesso
+
+O setup fora de loopback exige o cabeçalho `X-Setup-Token`; a tela do PWA ainda
+não pede esse valor. Crie a instalação pelo terminal:
 
 ```sh
 curl -sS -X POST -H "X-Setup-Token: $TRACKER_SETUP_TOKEN" \
-  https://seu-host/v1/setup
+  https://usage.seu-dominio.com/v1/setup
 ```
 
-A resposta traz `operator_token`, mostrado uma única vez. Abra o PWA, cole esse
-token em **Token do operador** e guarde-o. Quem perder o token e o navegador perde
-o acesso por essa API.
+A resposta traz `operator_token`, mostrado uma única vez. Abra o PWA, cole em
+**Token do operador** e guarde. Quem perder o token e o navegador perde o acesso
+por essa API.
 
-## Apontar o agente
+## 4. Apontar o agente
 
 Na máquina da pessoa:
 
 ```sh
-ai-usage setup
+ai-usage setup --reenroll
 ```
 
-Informe o endereço do servidor (`https://seu-host` ou o IP da rede privada), gere um
-código em **Dispositivos** e cole no assistente. O token do dispositivo fica em
-`~/.config/ai-usage-tracker/device.token`. Trocar de servidor exige código novo e
-cria uma fila nova; a fila anterior não é apagada.
+Informe o endereço do servidor, gere um código em **Dispositivos** e cole no
+assistente. O token do dispositivo fica em `~/.config/ai-usage-tracker/device.token`.
+
+A fila pertence ao endereço **e** ao token. O `--reenroll` cria uma fila nova; a
+anterior fica preservada no arquivo e **não** é enviada para a instalação nova.
+Se quiser descartá-la, apague o arquivo com o serviço parado.
 
 ## Backup, restauração e migração
 
-Para recuperar uma instalação mesmo se o volume for perdido, guarde o snapshot
-do SQLite, `vapid.json` e o diretório `vault/` juntos, fora do volume. Pare o
-tracker antes de copiar para que os três correspondam ao mesmo estado.
-Guarde a chave `TRACKER_VAULT_KEY` e o token do operador separadamente.
-Se usar cofre externo, preserve o acesso e as referências desse backend.
+O backup é um snapshot consistente do SQLite. Preserve junto o volume, a chave
+`TRACKER_VAULT_KEY` (fora do volume) e o token do operador.
 
 ```sh
-umask 077
-recovery=$(mktemp -d ./tracker-recovery.XXXXXXXX)
-snapshot="$(basename "$recovery").db"
-docker compose -f compose.vps.yaml stop tracker
-docker compose -f compose.vps.yaml run --rm --no-deps tracker \
-  backup --data /data --out "/data/$snapshot"
-docker compose -f compose.vps.yaml cp "tracker:/data/$snapshot" "$recovery/tracker.db"
-docker compose -f compose.vps.yaml cp tracker:/data/vapid.json "$recovery/vapid.json"
-# Apenas para instalações com cofre local:
-docker compose -f compose.vps.yaml cp tracker:/data/vault "$recovery/vault"
+docker compose -f compose.vps.yaml exec tracker \
+  /usr/local/bin/tracker backup --data /data --out /data/backup.db
+docker compose -f compose.vps.yaml cp tracker:/data/backup.db ./backup.db
 ```
 
-Mova o conjunto para armazenamento protegido fora do host e teste a
-restauração em um diretório isolado antes de depender dele. Depois de conferir
-a cópia, remova o snapshot intermediário do volume e retome o tracker.
-
-Para restaurar, pare o tracker e preserve o volume antigo para recuperação.
-Prepare um novo diretório vazio que será montado em `/data`. Com o binário
-`tracker` disponível no host, restaure o snapshot nesse diretório:
+A restauração só grava num diretório que ainda não tem `tracker.db`:
 
 ```sh
-tracker restore --snapshot "$recovery/tracker.db" --dest /caminho/dados-recuperados
+docker compose -f compose.vps.yaml exec tracker \
+  /usr/local/bin/tracker restore --snapshot /data/backup.db --dest /data/restored
 ```
 
-Copie `vapid.json` e `vault/` do mesmo conjunto de recuperação e ajuste o
-acesso para o UID/GID `10001:10001` do container. No Compose, substitua
-`ai-usage-data:/data` por `/caminho/dados-recuperados:/data` e mantenha a chave
-original. Confira que o diretório contém `tracker.db` antes de subir o serviço;
-depois, valide `/healthz` e o histórico com o token do operador original.
-
-Para migrar uma instalação local, pare o servidor de origem e o container de
-destino. Na origem, gere um snapshot com `tracker backup --data data --out tracker-snapshot.db`
-e restaure-o em um diretório de dados vazio no destino. Copie também
-`vapid.json` e `vault/` da origem parada e mantenha a mesma
-`TRACKER_VAULT_KEY`. Sem a chave, os logins gravados não abrem.
+Para migrar um `data/` local, pare o container e copie `tracker.db`, `vapid.json`
+e `vault/` para o volume, mantendo a mesma `TRACKER_VAULT_KEY`. Sem a chave, os
+logins gravados não abrem.
 
 ## Atualizar
 

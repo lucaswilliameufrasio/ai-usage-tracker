@@ -211,9 +211,7 @@ func TestCodexChoosesNewestObservationRegardlessOfFileModificationTime(t *testin
 	assertCodexObserved(t, dir, "2026-10-30T10:00:00Z")
 }
 
-// An unchanged rollout is not read again: the cached snapshot answers the next
-// pass until the file changes.
-func TestCodexReusesAnUnchangedRollout(t *testing.T) {
+func TestCodexInvalidatesCacheWhenRolloutIsReplaced(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "rollout-cache.jsonl")
 	first := codexLimitLine("2026-10-01T10:00:00Z")
@@ -230,19 +228,37 @@ func TestCodexReusesAnUnchangedRollout(t *testing.T) {
 	if len(second) != len(first) {
 		t.Fatal("os fixtures precisam ter o mesmo tamanho")
 	}
-	if err := os.WriteFile(path, second, 0o600); err != nil {
+	replacement := filepath.Join(dir, "replacement.tmp")
+	if err := os.WriteFile(replacement, second, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(path, mod, mod); err != nil {
+	if err := os.Chtimes(replacement, mod, mod); err != nil {
 		t.Fatal(err)
 	}
-	assertCodexObserved(t, dir, "2026-10-01T10:00:00Z")
-
-	touched := mod.Add(time.Minute)
-	if err := os.Chtimes(path, touched, touched); err != nil {
+	if err := os.Rename(replacement, path); err != nil {
 		t.Fatal(err)
 	}
 	assertCodexObserved(t, dir, "2026-10-05T10:00:00Z")
+}
+
+func TestCodexCacheExpiresWithUnchangedMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := codexSnapshotCache{entries: make(map[string]codexCacheEntry)}
+	now := time.Now()
+	cache.store(path, info, now, codexSnapshot{}, "absent")
+	if _, _, ok := cache.load(path, info, now.Add(codexCacheTTL-time.Second)); !ok {
+		t.Fatal("unchanged rollout should be cached before expiry")
+	}
+	if _, _, ok := cache.load(path, info, now.Add(codexCacheTTL)); ok {
+		t.Fatal("unchanged rollout should be read again at expiry")
+	}
 }
 
 func codexLimitLine(timestamp string) []byte {

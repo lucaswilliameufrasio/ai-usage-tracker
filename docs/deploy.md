@@ -7,8 +7,8 @@ a imagem de container, o deploy direto numa VPS e o deploy pelo Uirapuru.
 ## Requisitos
 
 - Docker com Compose no host, ou uma instalação do Uirapuru.
-- Um volume persistente para `/data`: guarda `tracker.db`, `data/vapid.json` (chaves
-  do Web Push) e `data/vault/` (cofre local).
+- Um volume persistente para `/data`: guarda `/data/tracker.db`,
+  `/data/vapid.json` (chaves do Web Push) e `/data/vault/` (cofre local).
 - TLS na frente ou rede privada (Tailscale/WireGuard). O servidor fala HTTP; o token
   do dispositivo e o token do operador passam por esse canal.
 - Dois segredos, nunca no repositório:
@@ -54,7 +54,7 @@ exposto na rede. Para acessar por uma rede privada (Tailscale/WireGuard), inform
 o endereço explicitamente:
 
 ```sh
-TRACKER_BIND_IP=100.84.241.108 docker compose -f compose.vps.yaml up -d
+TRACKER_BIND_IP='<IP privado da VPS>' docker compose -f compose.vps.yaml up -d
 ```
 
 Não use `TRACKER_BIND_IP=0.0.0.0`: o Docker publica a porta direto nas interfaces e
@@ -106,25 +106,35 @@ cria uma fila nova; a fila anterior não é apagada.
 
 ## Backup, restauração e migração
 
-O backup é um snapshot consistente do SQLite. Preserve junto o volume, a chave
-`TRACKER_VAULT_KEY` (fora do volume) e o token do operador.
+Para recuperar uma instalação mesmo se o volume for perdido, guarde o snapshot
+do SQLite, `vapid.json` e o diretório `vault/` juntos, fora do volume. Pare o
+tracker antes de copiar para que os três correspondam ao mesmo estado.
+Guarde a chave `TRACKER_VAULT_KEY` e o token do operador separadamente.
+Se usar cofre externo, preserve o acesso e as referências desse backend.
 
 ```sh
-snapshot="tracker-$(date -u +%Y%m%dT%H%M%SZ)-$$.db"
-docker compose -f compose.vps.yaml exec tracker \
-  /usr/local/bin/tracker backup --data /data --out "/data/$snapshot"
-docker compose -f compose.vps.yaml cp "tracker:/data/$snapshot" "./$snapshot"
+umask 077
+recovery=$(mktemp -d ./tracker-recovery.XXXXXXXX)
+snapshot="$(basename "$recovery").db"
+docker compose -f compose.vps.yaml stop tracker
+docker compose -f compose.vps.yaml run --rm --no-deps tracker \
+  backup --data /data --out "/data/$snapshot"
+docker compose -f compose.vps.yaml cp "tracker:/data/$snapshot" "$recovery/tracker.db"
+docker compose -f compose.vps.yaml cp tracker:/data/vapid.json "$recovery/vapid.json"
+# Apenas para instalações com cofre local:
+docker compose -f compose.vps.yaml cp tracker:/data/vault "$recovery/vault"
 ```
 
-Guarde a cópia fora do volume, com acesso restrito. Depois de conferir a cópia,
-remova o snapshot intermediário do volume.
+Mova o conjunto para armazenamento protegido fora do host e teste a
+restauração em um diretório isolado antes de depender dele. Depois de conferir
+a cópia, remova o snapshot intermediário do volume e retome o tracker.
 
 Para restaurar, pare o tracker e preserve o volume antigo para recuperação.
 Prepare um novo diretório vazio que será montado em `/data`. Com o binário
 `tracker` disponível no host, restaure o snapshot nesse diretório:
 
 ```sh
-tracker restore --snapshot "./$snapshot" --dest /caminho/dados-recuperados
+tracker restore --snapshot "$recovery/tracker.db" --dest /caminho/dados-recuperados
 ```
 
 Copie `vapid.json` e `vault/` do mesmo conjunto de recuperação e ajuste o

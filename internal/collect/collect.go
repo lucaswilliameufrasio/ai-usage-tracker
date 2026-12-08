@@ -243,7 +243,7 @@ func readCodex(dir string, now time.Time) (*contract.Sample, *contract.SourceRep
 		if err != nil || info.Size() > maxRolloutBytes {
 			continue
 		}
-		snapshot, status, cached := codexSnapshots.load(path.path, info.ModTime(), info.Size())
+		snapshot, status, cached := codexSnapshots.load(path.path, info, now)
 		if !cached {
 			file, err := os.Open(path.path)
 			if err != nil {
@@ -252,7 +252,7 @@ func readCodex(dir string, now time.Time) (*contract.Sample, *contract.SourceRep
 			snapshot, status = lastCodexSnapshot(file)
 			_ = file.Close()
 			if status != "error" {
-				codexSnapshots.store(path.path, info.ModTime(), info.Size(), snapshot, status)
+				codexSnapshots.store(path.path, info, now, snapshot, status)
 			}
 		}
 		if status == "error" {
@@ -309,14 +309,14 @@ type codexSnapshot struct {
 	windows []contract.Window
 }
 
-// A rollout that did not change since the previous pass keeps its snapshot, so
-// an idle agent stops re-reading the whole history every few minutes. The
-// cache lives with the process and is pruned to the files the pass looked at.
+// Recheck periodically even when an in-place rewrite preserves size and mtime.
+const codexCacheTTL = 30 * time.Minute
+
 type codexCacheEntry struct {
-	mod    time.Time
-	size   int64
-	snap   codexSnapshot
-	status string
+	info     fs.FileInfo
+	cachedAt time.Time
+	snap     codexSnapshot
+	status   string
 }
 
 type codexSnapshotCache struct {
@@ -326,20 +326,22 @@ type codexSnapshotCache struct {
 
 var codexSnapshots = codexSnapshotCache{entries: map[string]codexCacheEntry{}}
 
-func (c *codexSnapshotCache) load(path string, mod time.Time, size int64) (codexSnapshot, string, bool) {
+func (c *codexSnapshotCache) load(path string, info fs.FileInfo, now time.Time) (codexSnapshot, string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[path]
-	if !ok || entry.size != size || !entry.mod.Equal(mod) {
+	if !ok || !os.SameFile(entry.info, info) || entry.info.Size() != info.Size() ||
+		!entry.info.ModTime().Equal(info.ModTime()) || now.Before(entry.cachedAt) ||
+		!now.Before(entry.cachedAt.Add(codexCacheTTL)) {
 		return codexSnapshot{}, "", false
 	}
 	return entry.snap, entry.status, true
 }
 
-func (c *codexSnapshotCache) store(path string, mod time.Time, size int64, snapshot codexSnapshot, status string) {
+func (c *codexSnapshotCache) store(path string, info fs.FileInfo, now time.Time, snapshot codexSnapshot, status string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries[path] = codexCacheEntry{mod: mod, size: size, snap: snapshot, status: status}
+	c.entries[path] = codexCacheEntry{info: info, cachedAt: now, snap: snapshot, status: status}
 }
 
 func (c *codexSnapshotCache) keep(paths []rolloutFile) {

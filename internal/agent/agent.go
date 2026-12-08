@@ -38,6 +38,7 @@ type Result struct {
 	Pending   int
 	Blocked   bool
 	NotQueued int
+	Dropped   int
 	CodexLive string
 	AgyLive   string
 	Outcomes  []Outcome
@@ -155,10 +156,23 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 			drained, err = send(ctx, cfg, items)
 		}
 		if err != nil {
-			drained.NotQueued = len(incoming)
-			return drained, fmt.Errorf("queue full; new observations were not queued: %w", err)
+			// The server did not take the old queue: keep the newest batch and
+			// evict the oldest pending observations instead of dropping it.
+			merged, dropped, mergeErr := spool.MergeNewest(cfg.SpoolPath, incoming)
+			if mergeErr != nil {
+				drained.NotQueued = len(incoming)
+				return drained, fmt.Errorf("queue full; new observations were not queued: %w", errors.Join(err, mergeErr))
+			}
+			drained.Dropped += dropped
+			drained.Pending = countState(merged, spool.StatePending)
+			return drained, fmt.Errorf("queue full; oldest observations dropped: %w", err)
 		}
 		items, err = spool.Merge(cfg.SpoolPath, incoming)
+		if errors.Is(err, spool.ErrFull) {
+			var dropped int
+			items, dropped, err = spool.MergeNewest(cfg.SpoolPath, incoming)
+			drained.Dropped += dropped
+		}
 	}
 	if err != nil {
 		drained.CodexLive, drained.AgyLive = codexLive, agyLive

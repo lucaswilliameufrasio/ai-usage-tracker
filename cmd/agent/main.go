@@ -217,6 +217,9 @@ func report(result agent.Result, err error) int {
 	if result.NotQueued > 0 {
 		fmt.Fprintf(os.Stderr, "new batch not queued (%d observations); previous queue preserved\n", result.NotQueued)
 	}
+	if result.Dropped > 0 {
+		fmt.Fprintf(os.Stderr, "oldest queued observations dropped (%d); newest kept\n", result.Dropped)
+	}
 	if result.CodexLive == "read" {
 		fmt.Fprintln(os.Stderr, "codex: read live from the local command")
 	}

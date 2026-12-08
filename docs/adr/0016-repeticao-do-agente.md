@@ -15,6 +15,7 @@ O `agent run` enviava uma vez e saía. O cartão só andava quando a pessoa lemb
 - Dispositivo revogado encerra com código 3 e não entra de novo. Token ilegível encerra com código 1. Falha de rede imprime que a fila foi preservada e tenta de novo no próximo intervalo.
 - `agent run` com flags e o envio no fim do setup continuam uma vez só.
 - SIGKILL, queda da máquina e um segundo sinal não são um esvaziamento. O arquivo da fila é a recuperação. Um item já aceito pelo servidor pode ser reenviado e volta como duplicata.
+- A fila ativa para em 100 itens. Quando o servidor não aceita o lote antigo e a fila está cheia, as observações pendentes mais antigas dão lugar às novas; a amostra recente é a que alimenta alerta e visão. Itens bloqueados só saem quando não resta pendente.
 
 ## Alternativas rejeitadas
 

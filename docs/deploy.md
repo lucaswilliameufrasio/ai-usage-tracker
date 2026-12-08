@@ -48,7 +48,18 @@ docker compose -f compose.vps.yaml up -d
 curl -fsS http://127.0.0.1:8787/healthz
 ```
 
-O container roda como `10001:10001`, com raiz somente leitura e o volume em `/data`.
+A porta é publicada só em **loopback** (`127.0.0.1:8787`) por padrão. O proxy TLS
+roda no mesmo host e encaminha para ela; o container fala HTTP e não deve ficar
+exposto na rede. Para acessar por uma rede privada (Tailscale/WireGuard), informe
+o endereço explicitamente:
+
+```sh
+TRACKER_BIND_IP=100.84.241.108 docker compose -f compose.vps.yaml up -d
+```
+
+Não use `TRACKER_BIND_IP=0.0.0.0`: o Docker publica a porta direto nas interfaces e
+o firewall do host não a fecha (é preciso regra em `DOCKER-USER`). O container roda
+como `10001:10001`, com raiz somente leitura e o volume em `/data`.
 Um volume nomeado novo herda o dono da imagem. Se você trocar por bind mount,
 ajuste o dono antes: `sudo chown -R 10001:10001 /caminho/do/dados`.
 

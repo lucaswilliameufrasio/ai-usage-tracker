@@ -1,7 +1,8 @@
-# Deploy direto numa VPS, sem Uirapuru. Publica a porta 8787; coloque um proxy
-# com TLS (Caddy, nginx) ou use a rede privada (Tailscale/WireGuard) na frente.
-# O mesmo arquivo serve para o `docker compose` da VPS; o volume guarda SQLite,
-# as chaves do Web Push e o cofre local.
+# Deploy direto numa VPS, sem Uirapuru. Por padrão a porta fica só em loopback:
+# o proxy TLS (Caddy, nginx) roda no mesmo host e encaminha para 127.0.0.1.
+# Para acessar por uma rede privada, defina TRACKER_BIND_IP com o endereço
+# explícito (ex.: o IP do Tailscale). Nunca use 0.0.0.0: porta publicada pelo
+# Docker não é fechada pelo firewall do host.
 #
 # Uso, na VPS, na pasta deste arquivo:
 #   TRACKER_VAULT_KEY=... TRACKER_SETUP_TOKEN=... docker compose -f compose.vps.yaml up -d
@@ -19,7 +20,7 @@ services:
     volumes:
       - ai-usage-data:/data
     ports:
-      - "${TRACKER_PORT:-8787}:8787"
+      - "${TRACKER_BIND_IP:-127.0.0.1}:${TRACKER_PORT:-8787}:8787"
     restart: unless-stopped
     init: true
     read_only: true

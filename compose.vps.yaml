@@ -1,16 +1,14 @@
-# Deploy direto numa VPS, sem Uirapuru. Por padrão a porta fica só em loopback:
+# Deploy direto numa VPS, sem Uirapuru. A porta fica só em loopback:
 # o proxy TLS (Caddy, nginx) roda no mesmo host e encaminha para 127.0.0.1.
-# Para acessar por uma rede privada, defina TRACKER_BIND_IP com o endereço
-# explícito (ex.: o IP do Tailscale). Nunca use 0.0.0.0: porta publicada pelo
-# Docker não é fechada pelo firewall do host.
+# Para acesso remoto, use o proxy no host ou um túnel para o loopback.
 #
 # Uso, na VPS, na pasta deste arquivo:
-#   TRACKER_VAULT_KEY=... TRACKER_SETUP_TOKEN=... docker compose -f compose.vps.yaml up -d
+#   TAG=vX.Y.Z TRACKER_VAULT_KEY=... TRACKER_SETUP_TOKEN=... docker compose -f compose.vps.yaml up -d
 name: ai-usage
 
 services:
   tracker:
-    image: ghcr.io/lucaswilliameufrasio/ai-usage-tracker:${TAG:-latest}
+    image: ghcr.io/lucaswilliameufrasio/ai-usage-tracker:${TAG:?defina TAG com a versão da imagem}
     environment:
       TRACKER_ADDR: 0.0.0.0:8787
       TRACKER_DATA_DIR: /data
@@ -20,7 +18,7 @@ services:
     volumes:
       - ai-usage-data:/data
     ports:
-      - "${TRACKER_BIND_IP:-127.0.0.1}:${TRACKER_PORT:-8787}:8787"
+      - "127.0.0.1:${TRACKER_PORT:-8787}:8787"
     restart: unless-stopped
     init: true
     read_only: true

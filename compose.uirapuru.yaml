@@ -9,7 +9,7 @@ name: ai-usage
 
 services:
   tracker:
-    image: ghcr.io/lucaswilliameufrasio/ai-usage-tracker:${TAG:-latest}
+    image: ghcr.io/lucaswilliameufrasio/ai-usage-tracker:${TAG:?defina TAG com a versão da imagem}
     environment:
       TRACKER_ADDR: 0.0.0.0:8787
       TRACKER_DATA_DIR: /data

@@ -110,17 +110,28 @@ O backup é um snapshot consistente do SQLite. Preserve junto o volume, a chave
 `TRACKER_VAULT_KEY` (fora do volume) e o token do operador.
 
 ```sh
+snapshot="tracker-$(date -u +%Y%m%dT%H%M%SZ)-$$.db"
 docker compose -f compose.vps.yaml exec tracker \
-  /usr/local/bin/tracker backup --data /data --out /data/backup.db
-docker compose -f compose.vps.yaml cp tracker:/data/backup.db ./backup.db
+  /usr/local/bin/tracker backup --data /data --out "/data/$snapshot"
+docker compose -f compose.vps.yaml cp "tracker:/data/$snapshot" "./$snapshot"
 ```
 
-A restauração só grava num diretório que ainda não tem `tracker.db`:
+Guarde a cópia fora do volume, com acesso restrito. Depois de conferir a cópia,
+remova o snapshot intermediário do volume.
+
+Para restaurar, pare o tracker e preserve o volume antigo para recuperação.
+Prepare um novo diretório vazio que será montado em `/data`. Com o binário
+`tracker` disponível no host, restaure o snapshot nesse diretório:
 
 ```sh
-docker compose -f compose.vps.yaml exec tracker \
-  /usr/local/bin/tracker restore --snapshot /data/backup.db --dest /data/restored
+tracker restore --snapshot "./$snapshot" --dest /caminho/dados-recuperados
 ```
+
+Copie `vapid.json` e `vault/` do mesmo conjunto de recuperação e ajuste o
+acesso para o UID/GID `10001:10001` do container. No Compose, substitua
+`ai-usage-data:/data` por `/caminho/dados-recuperados:/data` e mantenha a chave
+original. Confira que o diretório contém `tracker.db` antes de subir o serviço;
+depois, valide `/healthz` e o histórico com o token do operador original.
 
 Para migrar uma instalação local, pare o servidor de origem e o container de
 destino. Na origem, gere um snapshot com `tracker backup --data data --out tracker-snapshot.db`

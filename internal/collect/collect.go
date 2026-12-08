@@ -2,7 +2,6 @@ package collect
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -250,9 +249,11 @@ func readCodex(dir string, now time.Time) (*contract.Sample, *contract.SourceRep
 			if err != nil {
 				continue
 			}
-			snapshot, status = codexSnapshotFromFile(file, info.Size())
+			snapshot, status = lastCodexSnapshot(file)
 			_ = file.Close()
-			codexSnapshots.store(path.path, info.ModTime(), info.Size(), snapshot, status)
+			if status != "error" {
+				codexSnapshots.store(path.path, info.ModTime(), info.Size(), snapshot, status)
+			}
 		}
 		if status == "error" {
 			continue
@@ -308,11 +309,6 @@ type codexSnapshot struct {
 	windows []contract.Window
 }
 
-// Snapshots are appended, so the last one is usually near the end. Reading
-// only the tail avoids walking a whole rollout on every pass; any inconclusive
-// tail falls back to the complete file, which keeps the result identical.
-const codexTailBytes = 1 << 20
-
 // A rollout that did not change since the previous pass keeps its snapshot, so
 // an idle agent stops re-reading the whole history every few minutes. The
 // cache lives with the process and is pruned to the files the pass looked at.
@@ -360,25 +356,6 @@ func (c *codexSnapshotCache) keep(paths []rolloutFile) {
 	}
 }
 
-func codexSnapshotFromFile(file *os.File, size int64) (codexSnapshot, string) {
-	if size > codexTailBytes {
-		if _, err := file.Seek(size-codexTailBytes, io.SeekStart); err == nil {
-			raw, err := io.ReadAll(io.LimitReader(file, codexTailBytes))
-			if err == nil {
-				if cut := bytes.IndexByte(raw, '\n'); cut >= 0 {
-					if snapshot, status := lastCodexSnapshot(bytes.NewReader(raw[cut+1:])); status == "ok" {
-						return snapshot, status
-					}
-				}
-			}
-		}
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return codexSnapshot{}, "error"
-		}
-	}
-	return lastCodexSnapshot(file)
-}
-
 func lastCodexSnapshot(reader io.Reader) (codexSnapshot, string) {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 64*1024), 2<<20)
@@ -424,11 +401,11 @@ func lastCodexSnapshot(reader io.Reader) (codexSnapshot, string) {
 		}
 		last = &snap
 	}
-	if last != nil {
-		return *last, "ok"
-	}
 	if scanner.Err() != nil {
 		return codexSnapshot{}, "error"
+	}
+	if last != nil {
+		return *last, "ok"
 	}
 	if sawReset {
 		return codexSnapshot{}, "reset"

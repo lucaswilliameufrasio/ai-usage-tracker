@@ -37,20 +37,20 @@ func runConfigured(ctx context.Context, file agent.File) int {
 		return report(agent.Result{}, spool.ErrUnowned)
 	}
 	fmt.Fprintln(os.Stderr, "the agent repeats every 5 minutes; Ctrl+C waits for the current send and keeps the queue")
-	return runPasses(ctx, repeatEvery, passBudget, passWithUpdate(ctx, file, time.Now, func(sendCtx context.Context) (agent.Result, error) {
+	return runPasses(ctx, repeatEvery, passBudget, checkUpdates(ctx, file, time.Now), func(sendCtx context.Context) (agent.Result, error) {
 		return runFile(sendCtx, file, false)
-	}), waitInterruptible)
+	}, waitInterruptible)
 }
 
-func passWithUpdate(signalCtx context.Context, file agent.File, now func() time.Time, send func(context.Context) (agent.Result, error)) func(context.Context) (agent.Result, error) {
+func checkUpdates(signalCtx context.Context, file agent.File, now func() time.Time) func() {
 	var nextUpdate time.Time
-	return func(sendCtx context.Context) (agent.Result, error) {
+	return func() {
 		if file.AutoUpdate && !now().Before(nextUpdate) {
 			updateCtx, cancel := context.WithTimeout(signalCtx, 30*time.Second)
 			err := applyUpdate(updateCtx, agent.UpdateOptions{CurrentVersion: agent.Version})
 			cancel()
 			if signalCtx.Err() != nil {
-				return agent.Result{}, nil
+				return
 			}
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "update skipped; the send continues")
@@ -59,14 +59,19 @@ func passWithUpdate(signalCtx context.Context, file agent.File, now func() time.
 				nextUpdate = now().Add(updateInterval)
 			}
 		}
-		return send(sendCtx)
 	}
 }
 
-func runPasses(ctx context.Context, interval time.Duration, budget time.Duration, pass func(context.Context) (agent.Result, error), wait func(context.Context, time.Duration) bool) int {
+func runPasses(ctx context.Context, interval time.Duration, budget time.Duration, beforePass func(), pass func(context.Context) (agent.Result, error), wait func(context.Context, time.Duration) bool) int {
 	for {
 		if ctx.Err() != nil {
 			return 0
+		}
+		if beforePass != nil {
+			beforePass()
+			if ctx.Err() != nil {
+				return 0
+			}
 		}
 		passCtx, cancel := context.WithTimeout(context.Background(), budget)
 		result, err := pass(passCtx)

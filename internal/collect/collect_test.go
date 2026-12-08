@@ -137,8 +137,11 @@ func TestCodexKeepsOlderLimitsWhenANewerSessionHasNone(t *testing.T) {
 
 func TestOversizedRolloutLineIsUnreadable(t *testing.T) {
 	dir := t.TempDir()
-	line := append([]byte(`{"rate_limits":{"plan_type":"pro"},"pad":"`), bytes.Repeat([]byte("a"), (2<<20)+8)...)
+	line := codexLimitLine("2026-10-01T10:00:00Z")
+	line = append(line, []byte(`{"rate_limits":{"plan_type":"pro"},"pad":"`)...)
+	line = append(line, bytes.Repeat([]byte("a"), (2<<20)+8)...)
 	line = append(line, []byte("\"}\n")...)
+	line = append(line, codexLimitLine("2026-10-29T10:00:00Z")...)
 	if err := os.WriteFile(filepath.Join(dir, "rollout-huge.jsonl"), line, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -154,9 +157,7 @@ func TestOversizedRolloutLineIsUnreadable(t *testing.T) {
 	}
 }
 
-// A rollout is read from its tail: the last snapshot wins without walking the
-// whole file on every pass.
-func TestCodexReadsTheNewestSnapshotFromTheTail(t *testing.T) {
+func TestCodexReadsTheNewestSnapshotInALargeRollout(t *testing.T) {
 	dir := t.TempDir()
 	body := append([]byte{}, codexLimitLine("2026-10-01T10:00:00Z")...)
 	body = append(body, bytes.Repeat([]byte(`{"timestamp":"2026-10-02T10:00:00Z","type":"event_msg","payload":{"type":"token_count"}}`+"\n"), 24_000)...)
@@ -165,15 +166,10 @@ func TestCodexReadsTheNewestSnapshotFromTheTail(t *testing.T) {
 	if err := os.WriteFile(path, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if len(body) <= codexTailBytes {
-		t.Fatalf("fixture %d bytes did not exceed the tail window", len(body))
-	}
 	assertCodexObserved(t, dir, "2026-10-29T10:00:00Z")
 }
 
-// A file with no snapshot near the end still reports the older one, so the
-// tail read cannot hide an observation.
-func TestCodexFallsBackToTheWholeRollout(t *testing.T) {
+func TestCodexReadsASnapshotNearTheStartOfALargeRollout(t *testing.T) {
 	dir := t.TempDir()
 	body := append([]byte{}, codexLimitLine("2026-10-01T10:00:00Z")...)
 	body = append(body, bytes.Repeat([]byte(`{"timestamp":"2026-10-02T10:00:00Z","type":"event_msg","payload":{"type":"token_count"}}`+"\n"), 24_000)...)
@@ -183,8 +179,7 @@ func TestCodexFallsBackToTheWholeRollout(t *testing.T) {
 	assertCodexObserved(t, dir, "2026-10-01T10:00:00Z")
 }
 
-// A null limit in the tail does not erase an earlier usable observation.
-func TestCodexTailNullFallsBack(t *testing.T) {
+func TestCodexNullLimitsDoNotEraseAnEarlierSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	body := append([]byte{}, codexLimitLine("2026-10-01T10:00:00Z")...)
 	body = append(body, bytes.Repeat([]byte(`{"timestamp":"2026-10-02T10:00:00Z","type":"event_msg","payload":{"type":"token_count"}}`+"\n"), 24_000)...)

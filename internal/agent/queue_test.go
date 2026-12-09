@@ -74,6 +74,42 @@ func TestRejectedItemsDoNotUseSendCapacity(t *testing.T) {
 	}
 }
 
+// Com a fila tomada por itens bloqueados, o primeiro envio termina sem erro,
+// mas o lote novo ainda não cabe e MergeNewest descarta uma observação. O
+// resultado precisa reportar esse descarte, mesmo sem erro de envio.
+func TestBlockedQueueReportsDropsAfterASuccessfulPass(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.json")
+	items := make([]spool.Item, spool.MaxItems-1)
+	for i := range items {
+		items[i] = spool.Item{Kind: spool.KindSample, State: spool.StateBlocked, Body: json.RawMessage(fmt.Sprintf(`{"sample_id":"blocked-%d","provider":"claude"}`, i))}
+	}
+	if err := spool.Save(path, items); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := spool.Bind(path, "http://127.0.0.1:1", "token", true); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		API:        "http://127.0.0.1:1",
+		Token:      "token",
+		SpoolPath:  path,
+		ClaudeFile: filepath.Join(t.TempDir(), "absent"),
+		CodexDir:   filepath.Join(t.TempDir(), "absent"),
+		Client:     &http.Client{Timeout: 300 * time.Millisecond},
+	}
+	result, err := Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("a fila bloqueada não deveria tentar envio: %v", err)
+	}
+	if result.Dropped != 1 || result.NotQueued != 0 {
+		t.Fatalf("dropped %d not queued %d", result.Dropped, result.NotQueued)
+	}
+	left, err := spool.Load(path)
+	if err != nil || len(left) != spool.MaxItems {
+		t.Fatalf("fila %d %v", len(left), err)
+	}
+}
+
 // Com o servidor fora do ar e a fila cheia, a amostra recente vale mais que a
 // antiga: o lote novo entra e a pendência mais velha sai.
 func TestFullQueueKeepsTheNewestWhenTheSendFails(t *testing.T) {

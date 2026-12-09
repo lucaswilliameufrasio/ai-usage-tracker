@@ -113,14 +113,31 @@ func Merge(path string, incoming []Item) ([]Item, error) {
 }
 
 // MergeNewest keeps the newest observations when the queue reached its limit:
-// the oldest pending items give way to the incoming batch. Rejected items stay
-// outside the active limit, and blocked items are only dropped when no pending
-// item is left.
+// the oldest pending items give way to the incoming batch, and an old pending
+// copy of an identity in the batch is replaced by the fresh copy instead of
+// surviving as the only copy. Rejected items stay outside the active limit, and
+// blocked items are only dropped when no pending item is left.
 func MergeNewest(path string, incoming []Item) ([]Item, int, error) {
 	items, err := Load(path)
 	if err != nil {
 		return nil, 0, err
 	}
+	fresh := make(map[string]struct{}, len(incoming))
+	for _, item := range incoming {
+		if id := Identity(item); id != "" {
+			fresh[id] = struct{}{}
+		}
+	}
+	kept := make([]Item, 0, len(items))
+	for _, item := range items {
+		if item.State == StatePending {
+			if _, ok := fresh[Identity(item)]; ok {
+				continue
+			}
+		}
+		kept = append(kept, item)
+	}
+	items = kept
 	seen := map[string]struct{}{}
 	active := 0
 	for _, item := range items {

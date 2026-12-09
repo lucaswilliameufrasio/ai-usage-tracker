@@ -142,17 +142,6 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	if errors.Is(err, spool.ErrFull) {
 		items, err = spool.Load(cfg.SpoolPath)
 		if err == nil {
-			alreadyQueued := make(map[string]bool, len(items))
-			for _, item := range items {
-				alreadyQueued[spool.Identity(item)] = true
-			}
-			newItems := incoming[:0]
-			for _, item := range incoming {
-				if !alreadyQueued[spool.Identity(item)] {
-					newItems = append(newItems, item)
-				}
-			}
-			incoming = newItems
 			drained, err = send(ctx, cfg, items)
 		}
 		if err != nil {

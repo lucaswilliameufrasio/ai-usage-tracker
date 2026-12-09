@@ -142,17 +142,6 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	if errors.Is(err, spool.ErrFull) {
 		items, err = spool.Load(cfg.SpoolPath)
 		if err == nil {
-			alreadyQueued := make(map[string]bool, len(items))
-			for _, item := range items {
-				alreadyQueued[spool.Identity(item)] = true
-			}
-			newItems := incoming[:0]
-			for _, item := range incoming {
-				if !alreadyQueued[spool.Identity(item)] {
-					newItems = append(newItems, item)
-				}
-			}
-			incoming = newItems
 			drained, err = send(ctx, cfg, items)
 		}
 		if err != nil {
@@ -184,6 +173,9 @@ func Run(ctx context.Context, cfg Config) (Result, error) {
 	result.Duplicate += drained.Duplicate
 	result.Rejected += drained.Rejected
 	result.Collected += drained.Collected
+	// The first pass can finish without an error and still need to evict an
+	// observation to fit the new batch; report that drop with the final result.
+	result.Dropped += drained.Dropped
 	result.Outcomes = append(drained.Outcomes, result.Outcomes...)
 	result.CodexLive = codexLive
 	result.AgyLive = agyLive

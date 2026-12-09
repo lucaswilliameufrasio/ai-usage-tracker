@@ -138,22 +138,61 @@ Se quiser descartá-la, apague o arquivo com o serviço parado.
 O backup é um snapshot consistente do SQLite. Preserve junto o volume, a chave
 `TRACKER_VAULT_KEY` (fora do volume) e o token do operador.
 
-```sh
-docker compose -f compose.vps.yaml exec tracker \
-  /usr/local/bin/tracker backup --data /data --out /data/backup.db
-docker compose -f compose.vps.yaml cp tracker:/data/backup.db ./backup.db
-```
-
-A restauração só grava num diretório que ainda não tem `tracker.db`:
+O snapshot não contém `vapid.json`, nem o cofre em `vault/`, nem a chave que abre
+o cofre. Para recuperar a instalação, monte um conjunto de recuperação com as
+três peças copiadas na mesma janela, sem mudança de configuração entre elas:
 
 ```sh
-docker compose -f compose.vps.yaml exec tracker \
-  /usr/local/bin/tracker restore --snapshot /data/backup.db --dest /data/restored
+recovery=/caminho/protegido/fora-do-host/recovery
+snapshot="tracker-$(date -u +%Y%m%dT%H%M%SZ).db"
+docker compose -f compose.vps.yaml run --rm --no-deps tracker \
+  backup --data /data --out "/data/$snapshot"
+docker compose -f compose.vps.yaml cp "tracker:/data/$snapshot" "$recovery/tracker.db"
+docker compose -f compose.vps.yaml cp tracker:/data/vapid.json "$recovery/vapid.json"
+# Apenas para instalações com o cofre local:
+docker compose -f compose.vps.yaml cp tracker:/data/vault "$recovery/vault"
 ```
+
+Guarde o conjunto, a `TRACKER_VAULT_KEY` e o token do operador separadamente. O
+volume sozinho não substitui esse conjunto, e o snapshot sozinho não reabre o
+cofre. Faça um ensaio de restauração antes de depender da cópia e remova o
+snapshot intermediário do volume depois de conferir que ele chegou ao destino.
+
+A restauração só grava num diretório que ainda não tem `tracker.db`. Pare o
+tracker, preserve o volume antigo e restaure o snapshot num diretório novo:
+
+```sh
+recovered=/caminho/dados-recuperados
+install -d -m 0700 "$recovered"
+tracker restore --snapshot "$recovery/tracker.db" --dest "$recovered"
+cp "$recovery/vapid.json" "$recovered/vapid.json"
+cp -a "$recovery/vault" "$recovered/vault"   # instalações com cofre local
+chown -R 10001:10001 "$recovered"
+```
+
+O `tracker restore` roda com o binário da release ou com `go run ./cmd/tracker`
+no host. Copie `vapid.json` e `vault/` do mesmo conjunto de recuperação; sem a
+chave original, os logins gravados não abrem. Suba o serviço apontando `/data`
+para o diretório restaurado, com um `compose.recovery.yaml` de sobreposição:
+
+```yaml
+services:
+  tracker:
+    volumes:
+      - /caminho/dados-recuperados:/data
+```
+
+```sh
+TAG=vX.Y.Z TRACKER_VAULT_KEY=... TRACKER_SETUP_TOKEN=... \
+  docker compose -f compose.vps.yaml -f compose.recovery.yaml up -d
+```
+
+Confira que `tracker.db`, `vapid.json` e o cofre estão no diretório antes de
+subir; depois valide `/healthz`, um login novo e o histórico com o token do
+operador original. Não use como destino o volume que estiver em uso.
 
 Para migrar um `data/` local, pare o container e copie `tracker.db`, `vapid.json`
-e `vault/` para o volume, mantendo a mesma `TRACKER_VAULT_KEY`. Sem a chave, os
-logins gravados não abrem.
+e `vault/` para o volume, mantendo a mesma `TRACKER_VAULT_KEY`.
 
 ## Atualizar
 

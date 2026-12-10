@@ -135,23 +135,36 @@ Se quiser descartá-la, apague o arquivo com o serviço parado.
 
 ### Pausar e retomar o agente
 
-O serviço nasce `enabled`; para pará-lo agora e impedir que volte no próximo
-login, sem apagar configuração nem fila:
+A pausa não apaga configuração, token nem fila. O serviço existe em Linux
+(systemd) e macOS (launchd); no Windows não há suporte.
+
+**Linux, systemd:**
 
 ```sh
-systemctl --user disable --now ai-usage.service
-```
-
-Para retomar:
-
-```sh
-systemctl --user enable --now ai-usage.service
+systemctl --user disable --now ai-usage.service   # para agora e tira do login
+systemctl --user enable --now ai-usage.service    # retoma
 systemctl --user status ai-usage.service
+journalctl --user -u ai-usage.service -f
 ```
 
-`disable` só tira do boot; `--now` também para o processo. A fila
-(`spool`), o token do dispositivo e a configuração ficam como estão. Para
-acompanhar as passagens: `journalctl --user -u ai-usage.service -f`.
+**macOS, launchd** (label `dev.ai-usage.agent`, plist em
+`~/Library/LaunchAgents/dev.ai-usage.agent.plist`):
+
+```sh
+launchctl bootout  gui/$(id -u)/dev.ai-usage.agent    # para agora
+launchctl disable  gui/$(id -u)/dev.ai-usage.agent    # não volta no login
+
+launchctl enable    gui/$(id -u)/dev.ai-usage.agent   # retomar
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.ai-usage.agent.plist
+launchctl print     gui/$(id -u)/dev.ai-usage.agent | head
+```
+
+`disable`/`enable` persistem entre sessões; `bootout`/`bootstrap` valem para a
+sessão atual. Se preferir, `ai-usage service uninstall` para e remove o arquivo
+do serviço; `ai-usage service install` recria.
+
+**Sem serviço (execução manual):** `ai-usage run` em primeiro plano; `Ctrl+C`
+espera o envio atual e sai. Não há nada para desabilitar.
 
 ## Backup, restauração e migração
 

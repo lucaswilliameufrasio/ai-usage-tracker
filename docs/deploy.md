@@ -133,6 +133,26 @@ A fila pertence ao endereço **e** ao token. O `--reenroll` cria uma fila nova; 
 anterior fica preservada no arquivo e **não** é enviada para a instalação nova.
 Se quiser descartá-la, apague o arquivo com o serviço parado.
 
+### Pausar e retomar o agente
+
+O serviço nasce `enabled`; para pará-lo agora e impedir que volte no próximo
+login, sem apagar configuração nem fila:
+
+```sh
+systemctl --user disable --now ai-usage.service
+```
+
+Para retomar:
+
+```sh
+systemctl --user enable --now ai-usage.service
+systemctl --user status ai-usage.service
+```
+
+`disable` só tira do boot; `--now` também para o processo. A fila
+(`spool`), o token do dispositivo e a configuração ficam como estão. Para
+acompanhar as passagens: `journalctl --user -u ai-usage.service -f`.
+
 ## Backup, restauração e migração
 
 O backup é um snapshot consistente do SQLite. Preserve junto o volume, a chave

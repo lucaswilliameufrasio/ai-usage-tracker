@@ -64,7 +64,7 @@ O produto público não pode depender do Sabiá, um gateway de acesso privado. C
 - Configurar e validar um provedor não significa que ele esteja ativo: publicar uma configuração validada, mostrar o estado efetivamente adotado pelo worker e falhar de modo explícito se não houver provedor válido. Não trocar silenciosamente para outro provedor em caso de erro. O escopo da configuração (instalação privada ou workspace/conta no produto público) deve ser fechado antes de habilitar multiusuário.
 - Implementar Web Push como adapter próprio e estreito do rastreador para o PWA. Não criar API de tópicos, compatibilidade ntfy, broker genérico ou serviço de notificações separado. O Sabiá é opcional apenas para quem já tem acesso privado e escolhe explicitamente essa rota.
 - Se uma instalação privada escolher o Sabiá, tratar `202` como `accepted/enqueued`, nunca como “entregue”; confirmar entrega somente pelo contrato de status que estiver autorizado e disponível.
-- `event-routing-platform` roteia eventos de analytics e `alert-manager` trata alertas de monitoramento; nenhum substitui a jornada de consumo de IA nem os adapters de e-mail próprios deste app.
+- Os serviços privados de roteamento de eventos de analytics e de alertas de monitoramento não substituem a jornada de consumo de IA nem os adapters de e-mail próprios deste app.
 
 ## Ciphera — integração como secret store (não KMS)
 
